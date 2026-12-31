@@ -41,8 +41,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      # NAS 上没有安卓 SDK：每次装一份命令行工具，平台、构建工具由 Gradle 按需下载
+      # GitHub 的机器自带安卓 SDK；NAS 上没有，装一份命令行工具，平台、构建工具由 Gradle 按需下载。
+      # 默认会装早已下架的 tools 包而报错，所以只装 platform-tools
       - uses: android-actions/setup-android@v3
+        if: runner.environment == 'self-hosted'
+        with:
+          packages: platform-tools
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
