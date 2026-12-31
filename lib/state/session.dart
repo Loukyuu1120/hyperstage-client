@@ -95,6 +95,10 @@ final recommendProvider =
 
 final viewsProvider = FutureProvider.autoDispose<List<BaseItem>>((ref) => requireClient(ref).views());
 
+final categoriesProvider = FutureProvider.autoDispose((ref) => requireClient(ref).categories());
+final favoritesProvider = FutureProvider.autoDispose((ref) => requireClient(ref).favorites());
+final historyProvider = FutureProvider.autoDispose((ref) => requireClient(ref).history());
+
 final itemProvider =
     FutureProvider.autoDispose.family<BaseItem, String>((ref, id) => requireClient(ref).item(id));
 

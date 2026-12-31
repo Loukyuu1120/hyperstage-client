@@ -3,12 +3,11 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/online.dart';
+import '../state/online.dart';
 import '../state/session.dart';
 import 'widgets/common.dart';
 import 'widgets/glass.dart';
-
-final onlineSourcesProvider =
-    FutureProvider.autoDispose<List<OnlineSource>>((ref) => requireClient(ref).onlineSources());
+import 'widgets/online_image.dart';
 
 final onlineHistoryProvider = FutureProvider.autoDispose<List<OnlineHistory>>((ref) {
   final s = ref.watch(sessionProvider)!;
@@ -29,8 +28,9 @@ class _OnlinePageState extends ConsumerState<OnlinePage> {
   @override
   Widget build(BuildContext context) {
     final sources = ref.watch(onlineSourcesProvider);
+    final browser = ref.watch(onlineBrowserProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('在线')),
+      appBar: const StageBar(),
       body: AsyncBody(
         value: sources,
         onRetry: () => ref.invalidate(onlineSourcesProvider),
@@ -64,7 +64,7 @@ class _OnlinePageState extends ConsumerState<OnlinePage> {
                   ],
                 ),
               ),
-            Expanded(child: _SourceBrowser(key: ValueKey(src.id), source: src)),
+            Expanded(child: _SourceBrowser(key: ValueKey((src.id, browser)), source: src)),
           ]);
         },
       ),
@@ -89,6 +89,7 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
   int _page = 1;
   bool _more = false;
   bool _loading = false;
+  int _seq = 0;
   String? _error;
 
   OnlineSource get src => widget.source;
@@ -106,7 +107,9 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
   }
 
   Future<void> _reload() async {
+    _seq++;
     setState(() {
+      _loading = false;
       _items.clear();
       _askedAt = -1;
       _page = 1;
@@ -118,27 +121,21 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
 
   Future<void> _fetch() async {
     if (_loading) return;
-    final c = ref.read(clientProvider)!;
+    final browser = ref.read(onlineBrowserProvider);
+    final seq = _seq;
     setState(() => _loading = true);
     try {
-      final OnlineList r;
-      if (_search != null) {
-        r = await c.onlineSearch(src.id, _search!, _page);
-      } else if (_cat != null) {
-        r = await c.onlineCategory(src.id, _cat!, _page);
-      } else {
-        r = await c.onlineHome(src.id);
-        _cats = r.categories;
-      }
-      if (!mounted) return;
+      final r = await browser.list(src.id, query: _search, category: _cat, page: _page);
+      if (!mounted || seq != _seq) return;
       setState(() {
+        if (_search == null && _cat == null) _cats = r.categories;
         _items.addAll(r.items);
         _more = r.more;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted && seq == _seq) setState(() => _error = '$e');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && seq == _seq) setState(() => _loading = false);
     }
   }
 
@@ -157,7 +154,6 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
   Widget build(BuildContext context) {
     final history = (ref.watch(onlineHistoryProvider).value ?? const []).where((h) => h.src == src.id).take(12).toList();
     final wide = src.isVideo;
-    final c = ref.watch(clientProvider)!;
     return NotificationListener<ScrollNotification>(
       onNotification: (n) {
         if (n.metrics.pixels > n.metrics.maxScrollExtent - 400) _nextPage();
@@ -204,7 +200,7 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
                   child: Text('接着看', style: Theme.of(context).textTheme.titleMedium),
                 ),
                 SizedBox(
-                  height: wide ? 150 : 230,
+                  height: (wide ? 200 * 9 / 16 : 180) + captionHeight(context),
                   child: ListView.separated(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     scrollDirection: Axis.horizontal,
@@ -216,7 +212,6 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
                         source: src,
                         card: OnlineCard({'id': h.id, 'title': h.title, 'cover': h.cover, 'remarks': src.isVideo ? '' : '看到 ${h.epName}'}),
                         width: wide ? 200 : 120,
-                        imageUrl: h.cover == null ? null : c.onlineImage(src.id, h.cover!),
                       );
                     },
                   ),
@@ -275,18 +270,12 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
             SliverPadding(
               padding: const EdgeInsets.all(16),
               sliver: SliverGrid.builder(
-                gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: wide ? 240 : 140,
-                  childAspectRatio: wide ? 1.12 : 0.5,
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 16,
-                ),
+                gridDelegate: posterGrid(context, MediaQuery.sizeOf(context).width - 32, wide: wide),
                 itemCount: _items.length,
                 itemBuilder: (_, i) => _OnlineCardView(
                   source: src,
                   card: _items[i],
                   width: double.infinity,
-                  imageUrl: _items[i].cover == null ? null : c.onlineImage(src.id, _items[i].cover!),
                 ),
               ),
             ),
@@ -302,11 +291,10 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
 }
 
 class _OnlineCardView extends StatelessWidget {
-  const _OnlineCardView({required this.source, required this.card, required this.width, this.imageUrl});
+  const _OnlineCardView({required this.source, required this.card, required this.width});
   final OnlineSource source;
   final OnlineCard card;
   final double width;
-  final String? imageUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -324,7 +312,7 @@ class _OnlineCardView extends StatelessWidget {
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
               child: Stack(fit: StackFit.expand, children: [
-                NetImage(imageUrl, fallbackTitle: card.title),
+                OnlineImage(source.id, card.cover, fallbackTitle: card.title),
                 if (onImage)
                   Positioned(
                     right: 6,
@@ -339,7 +327,8 @@ class _OnlineCardView extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 6),
-          Text(card.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: text.bodyMedium?.copyWith(height: 1.3)),
+          Text(card.title, maxLines: source.isVideo ? 2 : 1, overflow: TextOverflow.ellipsis,
+              style: text.bodyMedium?.copyWith(height: 1.3, fontWeight: FontWeight.w600)),
           if (!onImage && card.remarks.isNotEmpty)
             Text(card.remarks, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ]),

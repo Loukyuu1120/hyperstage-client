@@ -40,18 +40,23 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state, shell) => _Shell(shell),
         branches: [
           StatefulShellBranch(routes: [GoRoute(path: '/home', builder: (_, _) => const HomePage())]),
-          StatefulShellBranch(routes: [GoRoute(path: '/views', builder: (_, _) => const ViewsPage())]),
+          StatefulShellBranch(routes: [GoRoute(path: '/categories', builder: (_, _) => const CategoriesPage())]),
           StatefulShellBranch(routes: [GoRoute(path: '/online', builder: (_, _) => const OnlinePage())]),
-          StatefulShellBranch(routes: [GoRoute(path: '/search', builder: (_, _) => const SearchPage())]),
+          StatefulShellBranch(routes: [GoRoute(path: '/favorites', builder: (_, _) => const CollectionPage())]),
           StatefulShellBranch(routes: [GoRoute(path: '/me', builder: (_, _) => const MePage())]),
         ],
       ),
+      GoRoute(path: '/views', builder: (_, _) => const ViewsPage()),
+      GoRoute(path: '/search', builder: (_, _) => const SearchPage()),
+      GoRoute(path: '/history', builder: (_, _) => const CollectionPage(history: true)),
       GoRoute(
         path: '/library/:id',
         builder: (_, s) => LibraryPage(
           id: s.pathParameters['id']!,
           name: s.uri.queryParameters['name'] ?? '',
           collectionType: s.uri.queryParameters['type'],
+          genreId: s.uri.queryParameters['genre'],
+          tagId: s.uri.queryParameters['tag'],
         ),
       ),
       GoRoute(
@@ -76,9 +81,9 @@ class _Shell extends StatelessWidget {
 
   static const _items = [
     GlassNavItem(Icons.home_outlined, Icons.home_rounded, '首页'),
-    GlassNavItem(Icons.video_library_outlined, Icons.video_library_rounded, '媒体库'),
-    GlassNavItem(Icons.live_tv_outlined, Icons.live_tv_rounded, '在线'),
-    GlassNavItem(Icons.search_rounded, Icons.search_rounded, '搜索'),
+    GlassNavItem(Icons.sell_outlined, Icons.sell_rounded, '分类'),
+    GlassNavItem(Icons.play_arrow_outlined, Icons.play_arrow_rounded, '在线'),
+    GlassNavItem(Icons.favorite_border_rounded, Icons.favorite_rounded, '收藏'),
     GlassNavItem(Icons.person_outline_rounded, Icons.person_rounded, '我的'),
   ];
 

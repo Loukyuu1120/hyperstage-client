@@ -128,7 +128,7 @@ extension OnlineApi on HyperStageClient {
     } catch (_) {}
   }
 
-  /// 封面和漫画图片都经放映台中转。
+  /// 封面和漫画图片的放映台中转地址。
   String onlineImage(String source, String url) =>
       Uri.parse('$baseUrl/HyperStage/Sources/${Uri.encodeComponent(source)}/Cover').replace(queryParameters: {
         'u': url,

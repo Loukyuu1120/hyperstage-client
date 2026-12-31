@@ -1,5 +1,7 @@
 import Flutter
 import UIKit
+import AVKit
+import Accelerate
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -10,7 +12,325 @@ import UIKit
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  private var hdr: NativeHDR?
+  private var pip: StagePiP?
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "StagePiP") {
+      pip = StagePiP(registrar.messenger())
+      hdr = NativeHDR(registrar.messenger())
+    }
+  }
+}
+
+
+private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
+  private let channel: FlutterMethodChannel
+  private let layer = AVSampleBufferDisplayLayer()
+  private var controller: AVPictureInPictureController?
+  private var playing = false
+  private var starting = false
+  private var restoring = false
+  private var observer: NSObjectProtocol?
+  private var generation = 0
+  private let pending = DispatchSemaphore(value: 1)
+
+  init(_ messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "hyperstage/pip", binaryMessenger: messenger)
+    super.init()
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else { result(false); return }
+      switch call.method {
+      case "attach":
+        self.attach()
+      case "playing":
+        self.playing = call.arguments as? Bool ?? false
+        self.controller?.canStartPictureInPictureAutomaticallyFromInline = self.playing
+        self.controller?.invalidatePlaybackState()
+      case "enter":
+        guard let pip = self.controller, pip.isPictureInPicturePossible else { result(false); return }
+        self.starting = true
+        pip.startPictureInPicture()
+      case "detach":
+        self.detach()
+      default: result(FlutterMethodNotImplemented); return
+      }
+      result(true)
+    }
+    NotificationCenter.default.addObserver(self, selector: #selector(background),
+      name: UIApplication.didEnterBackgroundNotification, object: nil)
+  }
+
+  private func attach() {
+    guard controller == nil, AVPictureInPictureController.isPictureInPictureSupported(),
+      let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+        .flatMap({ $0.windows }).first(where: { $0.isKeyWindow }) else { return }
+    do {
+      let audio = AVAudioSession.sharedInstance()
+      try audio.setCategory(.playback, mode: .moviePlayback)
+      try audio.setActive(true)
+    } catch { return }
+    layer.frame = window.bounds
+    layer.videoGravity = .resizeAspect
+    window.layer.insertSublayer(layer, at: 0)
+    let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
+    let pip = AVPictureInPictureController(contentSource: source)
+    pip.delegate = self
+    pip.canStartPictureInPictureAutomaticallyFromInline = playing
+    pip.requiresLinearPlayback = true
+    controller = pip
+    let token = generation
+    observer = NotificationCenter.default.addObserver(forName: Notification.Name("StageRenderedFrame"),
+      object: nil, queue: nil) { [weak self] note in
+        guard let self = self, let object = note.object, self.pending.wait(timeout: .now()) == .success else { return }
+        let input = object as! CVPixelBuffer
+        // The media_kit worker holds the pixel buffer lock until this observer returns.
+        let frame = Self.copyFrame(input)
+        DispatchQueue.main.async {
+          defer { self.pending.signal() }
+          guard self.generation == token, let frame = frame else { return }
+          if self.layer.status == .failed { self.layer.flush() }
+          if self.layer.isReadyForMoreMediaData { self.layer.enqueue(frame) }
+        }
+    }
+  }
+
+  private static func copyFrame(_ input: CVPixelBuffer) -> CMSampleBuffer? {
+    let w = CVPixelBufferGetWidth(input), h = CVPixelBufferGetHeight(input)
+    let scale = min(1.0, 960.0 / Double(max(w,h)))
+    let width = max(1, Int(Double(w)*scale)), height = max(1, Int(Double(h)*scale))
+    var copy: CVPixelBuffer?
+    let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:] as NSDictionary] as CFDictionary
+    guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attrs, &copy) == 0,
+      let output = copy, let base = CVPixelBufferGetBaseAddress(input) else { return nil }
+    CVPixelBufferLockBaseAddress(output, [])
+    var src = vImage_Buffer(data: base, height: UInt(h), width: UInt(w), rowBytes: CVPixelBufferGetBytesPerRow(input))
+    var dst = vImage_Buffer(data: CVPixelBufferGetBaseAddress(output), height: UInt(height),
+      width: UInt(width), rowBytes: CVPixelBufferGetBytesPerRow(output))
+    let status = vImageScale_ARGB8888(&src, &dst, nil, 0)
+    var opaque = dst
+    _ = vImageOverwriteChannelsWithScalar_ARGB8888(255, &dst, &opaque, 1, 0)
+    CVPixelBufferUnlockBaseAddress(output, [])
+    var format: CMVideoFormatDescription?
+    guard status == 0, CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil,
+      imageBuffer: output, formatDescriptionOut: &format) == 0, let description = format else { return nil }
+    var timing = CMSampleTimingInfo(duration: .invalid,
+      presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+    var sample: CMSampleBuffer?
+    guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: output,
+      formatDescription: description, sampleTiming: &timing, sampleBufferOut: &sample) == 0 else { return nil }
+    if let sample = sample, let entries = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
+      entries.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
+    }
+    return sample
+  }
+
+  private func detach() {
+    generation += 1
+    if let observer = observer { NotificationCenter.default.removeObserver(observer) }
+    observer = nil
+    controller?.delegate = nil
+    controller?.stopPictureInPicture()
+    controller = nil
+    layer.flushAndRemoveImage()
+    layer.removeFromSuperlayer()
+    playing = false
+    starting = false
+    restoring = false
+  }
+
+  @objc private func background() {
+    let token = generation
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+      guard let self = self, token == self.generation, self.playing, !self.starting,
+        UIApplication.shared.applicationState == .background,
+        self.controller?.isPictureInPictureActive != true else { return }
+      self.channel.invokeMethod("play", arguments: false)
+    }
+  }
+
+  func pictureInPictureControllerWillStartPictureInPicture(_ pip: AVPictureInPictureController) {
+    starting = true
+  }
+  func pictureInPictureControllerDidStartPictureInPicture(_ pip: AVPictureInPictureController) {
+    starting = false
+    channel.invokeMethod("changed", arguments: true)
+  }
+  func pictureInPictureController(_ pip: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+    starting = false
+    channel.invokeMethod("changed", arguments: false)
+    if UIApplication.shared.applicationState == .background { channel.invokeMethod("play", arguments: false) }
+  }
+  func pictureInPictureController(_ pip: AVPictureInPictureController,
+    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+    restoring = true
+    channel.invokeMethod("restore", arguments: nil)
+    completionHandler(true)
+  }
+  func pictureInPictureControllerDidStopPictureInPicture(_ pip: AVPictureInPictureController) {
+    channel.invokeMethod("changed", arguments: false)
+    if !restoring && UIApplication.shared.applicationState != .active { channel.invokeMethod("play", arguments: false) }
+    restoring = false
+  }
+  func pictureInPictureController(_ pip: AVPictureInPictureController, setPlaying value: Bool) {
+    channel.invokeMethod("play", arguments: value)
+  }
+  func pictureInPictureControllerIsPlaybackPaused(_ pip: AVPictureInPictureController) -> Bool { !playing }
+  func pictureInPictureControllerTimeRangeForPlayback(_ pip: AVPictureInPictureController) -> CMTimeRange {
+    CMTimeRange(start: .zero, duration: .positiveInfinity)
+  }
+  func pictureInPictureController(_ pip: AVPictureInPictureController,
+    didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
+    layer.frame = layer.superlayer?.bounds ?? layer.frame
+  }
+  func pictureInPictureController(_ pip: AVPictureInPictureController,
+    skipByInterval interval: CMTime, completion completionHandler: @escaping () -> Void) {
+    completionHandler()
+  }
+}
+
+
+
+// 直接交给 AVKit 解封装、解码和显示，保留原始 HEVC 样本与逐帧元数据。
+private final class NativeHDR {
+  private let channel: FlutterMethodChannel
+  private var reply: FlutterResult?
+  private var host: UIViewController?
+  private var player: AVPlayer?
+  private var observation: NSKeyValueObservation?
+  private var videoObservation: NSKeyValueObservation?
+  private var timer: Any?
+  private var observers: [NSObjectProtocol] = []
+  private var timeout: DispatchWorkItem?
+  private var start: Int64 = 0
+  private var ready = false
+  private var positioned = false
+
+  init(_ messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "hyperstage/hdr", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else { result(FlutterMethodNotImplemented); return }
+      if call.method == "close" { self.finish(); result(nil); return }
+      guard call.method == "play" else { result(FlutterMethodNotImplemented); return }
+      guard self.reply == nil,
+            let args = call.arguments as? [String: Any],
+            let path = args["url"] as? String, let url = URL(string: path),
+            let root = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+              .filter({ $0.activationState == .foregroundActive }).flatMap({ $0.windows })
+              .first(where: { $0.isKeyWindow })?.rootViewController,
+            root.presentedViewController == nil else {
+        result(["error": "无法启动原生播放"]); return
+      }
+      guard AVPlayer.eligibleForHDRPlayback else {
+        result(["error": "当前设备或显示状态不支持 HDR"]); return
+      }
+      self.reply = result
+      self.start = (args["ms"] as? NSNumber)?.int64Value ?? 0
+      self.open(url, agent: args["agent"] as? String, root: root)
+    }
+  }
+
+  private func open(_ url: URL, agent: String?, root: UIViewController) {
+    ready = false
+    positioned = false
+    var options: [String: Any] = [:]
+    if #available(iOS 16.0, *), let agent = agent { options[AVURLAssetHTTPUserAgentKey] = agent }
+    let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
+    let av = AVPlayer(playerItem: item)
+    player = av
+    let screen = UIViewController()
+    screen.modalPresentationStyle = .fullScreen
+    screen.view.backgroundColor = .black
+    host = screen
+    let view = AVPlayerViewController()
+    view.allowsPictureInPicturePlayback = false
+    view.player = av
+    screen.addChild(view)
+    view.view.frame = screen.view.bounds
+    view.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    screen.view.addSubview(view.view)
+    view.didMove(toParent: screen)
+    let back = UIButton(type: .system)
+    back.setImage(UIImage(systemName: "chevron.down.circle.fill"), for: .normal)
+    back.tintColor = .white
+    back.accessibilityLabel = "返回兼容播放器"
+    back.addAction(UIAction { [weak self] _ in self?.finish() }, for: .touchUpInside)
+    back.translatesAutoresizingMaskIntoConstraints = false
+    screen.view.addSubview(back)
+    NSLayoutConstraint.activate([
+      back.leadingAnchor.constraint(equalTo: screen.view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+      back.topAnchor.constraint(equalTo: screen.view.safeAreaLayoutGuide.topAnchor, constant: 4),
+      back.widthAnchor.constraint(equalToConstant: 44), back.heightAnchor.constraint(equalToConstant: 44)
+    ])
+    root.present(screen, animated: false)
+    let deadline = DispatchWorkItem { [weak self, weak av] in
+      guard let self = self, let av = av, self.player === av else { return }
+      if !self.ready || !self.positioned { self.finish("原生播放超时，已返回兼容模式") }
+    }
+    timeout = deadline
+    DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: deadline)
+    videoObservation = view.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self, weak av] controller, _ in
+      guard controller.isReadyForDisplay else { return }
+      DispatchQueue.main.async {
+        guard let self = self, let av = av, self.player === av else { return }
+        self.ready = true
+      }
+    }
+    observation = item.observe(\.status, options: [.initial, .new]) { [weak self, weak av] item, _ in
+      DispatchQueue.main.async {
+        guard let self = self, let av = av, self.player === av else { return }
+        if item.status == .failed { self.finish("系统无法解码此片源，已返回兼容模式"); return }
+        guard item.status == .readyToPlay, !self.positioned else { return }
+        self.observation = nil
+        av.seek(to: CMTime(value: self.start, timescale: 1000)) { [weak self, weak av] ok in
+          DispatchQueue.main.async {
+            guard let self = self, let av = av, self.player === av else { return }
+            guard ok else { self.finish("原生播放器无法定位到当前进度"); return }
+            self.positioned = true
+            av.play()
+          }
+        }
+      }
+    }
+    timer = av.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) {
+      [weak self, weak av] time in
+      guard let self = self, let av = av, self.player === av, self.ready, self.positioned,
+            time.seconds.isFinite else { return }
+      self.channel.invokeMethod("progress", arguments: ["ms": Int64(time.seconds * 1000),
+        "playing": av.timeControlStatus == .playing])
+    }
+    for name in [NSNotification.Name.AVPlayerItemDidPlayToEndTime, .AVPlayerItemFailedToPlayToEndTime] {
+      observers.append(NotificationCenter.default.addObserver(forName: name, object: item, queue: .main) {
+        [weak self] note in
+        if note.name == .AVPlayerItemDidPlayToEndTime { self?.finish(ended: true) }
+        else { self?.finish("原生播放中断，已返回兼容模式") }
+      })
+    }
+  }
+
+  private func finish(_ error: String? = nil, ended: Bool = false) {
+    guard let result = reply else { return }
+    reply = nil
+    timeout?.cancel()
+    timeout = nil
+    observation = nil
+    videoObservation = nil
+    observers.forEach { NotificationCenter.default.removeObserver($0) }
+    observers.removeAll()
+    if let timer = timer { player?.removeTimeObserver(timer) }
+    timer = nil
+    player?.pause()
+    var ms = start
+    if ready, positioned, let seconds = player?.currentTime().seconds, seconds.isFinite {
+      ms = Int64(max(0, seconds) * 1000)
+    }
+    player?.replaceCurrentItem(with: nil)
+    player = nil
+    host?.dismiss(animated: false)
+    host = nil
+    var response: [String: Any] = ["ms": ms, "ended": ended]
+    if let error = error { response["error"] = error }
+    result(response)
   }
 }

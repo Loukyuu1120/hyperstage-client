@@ -1,3 +1,6 @@
+import '../player_page.dart';
+import 'playback_host.dart';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,8 +11,15 @@ import '../../state/session.dart';
 
 /// 带鉴权头的网络图片。打不开时自动重试一次，还不行就显示片名（和网页端一样）。
 class NetImage extends ConsumerStatefulWidget {
-  const NetImage(this.url,
-      {super.key, this.fit = BoxFit.cover, this.placeholderIcon = Icons.movie_outlined, this.fallbackTitle});
+  const NetImage(
+    this.url, {
+    super.key,
+    this.fit = BoxFit.cover,
+    this.placeholderIcon = Icons.movie_outlined,
+    this.fallbackTitle,
+    this.hideOnError = false,
+  });
+  final bool hideOnError;
   final String? url;
   final BoxFit fit;
   final IconData placeholderIcon;
@@ -22,7 +32,14 @@ class NetImage extends ConsumerStatefulWidget {
 class _NetImageState extends ConsumerState<NetImage> {
   int _attempt = 0;
 
+  @override
+  void didUpdateWidget(NetImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url) _attempt = 0;
+  }
+
   Widget _placeholder(BuildContext context, {bool failed = false}) {
+    if (widget.hideOnError) return const SizedBox.shrink();
     final t = widget.fallbackTitle;
     final hue = ((t ?? widget.url ?? '').hashCode % 360).abs().toDouble();
     return Container(
@@ -39,11 +56,13 @@ class _NetImageState extends ConsumerState<NetImage> {
       alignment: Alignment.center,
       padding: const EdgeInsets.all(10),
       child: failed && t != null && t.isNotEmpty
-          ? Text(t,
+          ? Text(
+              t,
               maxLines: 4,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.3))
+              style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.3),
+            )
           : Icon(widget.placeholderIcon, color: Colors.white24),
     );
   }
@@ -62,8 +81,9 @@ class _NetImageState extends ConsumerState<NetImage> {
       placeholder: (c, _) => _placeholder(c),
       errorWidget: (c, _, _) {
         if (_attempt == 0) {
+          final url = widget.url;
           Future.delayed(const Duration(milliseconds: 1500), () {
-            if (mounted) setState(() => _attempt = 1);
+            if (mounted && widget.url == url) setState(() => _attempt = 1);
           });
           return _placeholder(c);
         }
@@ -73,50 +93,183 @@ class _NetImageState extends ConsumerState<NetImage> {
   }
 }
 
-/// 竖版海报卡片：海报、进度条、片名和年份。
+const accentRed = Color(0xFFFF3949);
+
+class SectionTitle extends StatelessWidget {
+  const SectionTitle(this.title, {super.key, this.onMore, this.trailing});
+  final String title;
+  final VoidCallback? onMore;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+          ),
+          ?trailing,
+          if (onMore != null)
+            InkWell(
+              onTap: onMore,
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  children: [
+                    Text('更多', style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                    const Icon(Icons.chevron_right_rounded, size: 17),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+double captionHeight(BuildContext context) => 14 + MediaQuery.textScalerOf(context).scale(14) * 2.8;
+
+SliverGridDelegate posterGrid(BuildContext context, double available, {bool wide = false}) {
+  final cols = wide
+      ? (available / 200).round().clamp(2, 6)
+      : available < 270
+      ? 2
+      : (available / 125).round().clamp(3, 8);
+  final w = (available - (cols - 1) * 12) / cols;
+  return SliverGridDelegateWithFixedCrossAxisCount(
+    crossAxisCount: cols,
+    crossAxisSpacing: 12,
+    mainAxisSpacing: 10,
+    mainAxisExtent: w * (wide ? 9 / 16 : 1.5) + captionHeight(context),
+  );
+}
+
 class PosterCard extends ConsumerWidget {
-  const PosterCard(this.item, {super.key, this.width = 120});
+  const PosterCard(this.item, {super.key, this.width = 112, this.wide = false});
   final BaseItem item;
   final double width;
+  final bool wide;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(clientProvider);
-    final text = Theme.of(context).textTheme;
-    final pct = item.playedPercentage;
+    final pct = item.progress;
+    final score = item.communityRating;
+    final image = wide
+        ? (item.type == 'Episode' && item.primaryTag != null
+              ? c?.posterFor(item, maxWidth: 640)
+              : c?.backdropFor(item, maxWidth: 640) ?? c?.posterFor(item, maxWidth: 640))
+        : item.type == 'Episode' && item.seriesPrimaryTag != null && item.seriesId != null
+        ? c?.imageUrl(item.seriesId!, tag: item.seriesPrimaryTag)
+        : c?.posterFor(item);
     return SizedBox(
       width: width,
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(12),
         onTap: () => openItem(context, item),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             AspectRatio(
-              aspectRatio: 2 / 3,
+              aspectRatio: wide ? 16 / 9 : 2 / 3,
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Stack(fit: StackFit.expand, children: [
-                  NetImage(c?.posterFor(item), fallbackTitle: item.name),
-                  if (item.played)
-                    const Positioned(top: 4, right: 4, child: _Badge(icon: Icons.check)),
-                  if (!item.played && (item.unplayedCount ?? 0) > 0)
-                    Positioned(top: 4, right: 4, child: _Badge(text: '${item.unplayedCount}')),
-                  if (pct != null && pct > 0 && pct < 100)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: LinearProgressIndicator(value: pct / 100, minHeight: 3),
-                    ),
-                ]),
+                borderRadius: BorderRadius.circular(11),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    NetImage(image, fallbackTitle: wide ? null : item.displayName),
+                    if (wide && item.isPlayable)
+                      Center(
+                        child: IconButton(
+                          tooltip: '播放',
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.black38,
+                            side: const BorderSide(color: Colors.white, width: 1.5),
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 27),
+                          onPressed: () => playItem(context, item),
+                        ),
+                      ),
+                    if (item.played || (item.unplayedCount ?? 0) > 0)
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          decoration: BoxDecoration(color: accentRed, borderRadius: BorderRadius.circular(14)),
+                          child: item.played
+                              ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
+                              : Text(
+                                  '${item.unplayedCount}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    if (!wide && score != null && score > 0)
+                      Positioned(
+                        left: -19,
+                        bottom: 4,
+                        child: Transform.rotate(
+                          angle: .7854,
+                          child: Container(
+                            color: accentRed,
+                            alignment: Alignment.center,
+                            width: 66,
+                            height: 17,
+                            child: Text(
+                              score.toStringAsFixed(1),
+                              textScaler: TextScaler.noScaling,
+                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (pct > 0 && pct < 1)
+                      Positioned(
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        child: LinearProgressIndicator(
+                          value: pct,
+                          color: accentRed,
+                          backgroundColor: Colors.white38,
+                          minHeight: 3,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 6),
-            Text(item.type == 'Episode' ? (item.seriesName ?? item.name) : item.name,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium),
-            Text(item.type == 'Episode' ? item.subtitle.split(' · ').last : item.subtitle,
-                maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall),
+            Text(
+              item.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, height: 1.35, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              item.caption,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, height: 1.3, color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
           ],
         ),
       ),
@@ -124,55 +277,78 @@ class PosterCard extends ConsumerWidget {
   }
 }
 
-class _Badge extends StatelessWidget {
-  const _Badge({this.icon, this.text});
-  final IconData? icon;
-  final String? text;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(color: scheme.primary, borderRadius: BorderRadius.circular(10)),
-      child: icon != null
-          ? Icon(icon, size: 14, color: scheme.onPrimary)
-          : Text(text!, style: TextStyle(fontSize: 12, color: scheme.onPrimary)),
-    );
+void playItem(BuildContext context, BaseItem item, {int? start}) {
+  final ticks = start ?? (item.played ? 0 : item.positionTicks);
+  final host = PlaybackHost.of(context);
+  if (host != null) {
+    host.open(PlayerPage(itemId: item.id, startTicks: ticks));
+    return;
   }
+  context.push('/play/${item.id}?start=$ticks');
 }
 
-/// 一排横向滚动的卡片，带标题。
 class ItemRow extends StatelessWidget {
-  const ItemRow({super.key, required this.title, required this.items, this.onMore});
+  const ItemRow({super.key, required this.title, required this.items, this.onMore, this.wide = false});
   final String title;
   final List<BaseItem> items;
   final VoidCallback? onMore;
+  final bool wide;
 
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
+    final w = wide ? (MediaQuery.sizeOf(context).width * .54).clamp(172.0, 285.0) : 112.0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 8, 8),
-          child: Row(children: [
-            Expanded(child: Text(title, style: Theme.of(context).textTheme.titleMedium)),
-            if (onMore != null) TextButton(onPressed: onMore, child: const Text('更多')),
-          ]),
-        ),
+        SectionTitle(title, onMore: onMore),
         SizedBox(
-          height: 230,
+          height: w * (wide ? 9 / 16 : 1.5) + captionHeight(context),
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             scrollDirection: Axis.horizontal,
             itemCount: items.length,
             separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (_, i) => PosterCard(items[i]),
+            itemBuilder: (_, i) => PosterCard(items[i], width: w, wide: wide),
           ),
         ),
       ],
+    );
+  }
+}
+
+class EmptyPanel extends StatelessWidget {
+  const EmptyPanel(this.icon, this.message, {super.key});
+  final IconData icon;
+  final String message;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 42),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(color: const Color(0x207D69FF), borderRadius: BorderRadius.circular(14)),
+            child: Padding(
+              padding: const EdgeInsets.all(13),
+              child: Icon(icon, color: const Color(0xFF8973FF), size: 27),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -192,13 +368,16 @@ class AsyncBody<T> extends StatelessWidget {
       error: (e, _) => Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('$e', textAlign: TextAlign.center),
-            if (onRetry != null) ...[
-              const SizedBox(height: 12),
-              FilledButton.tonal(onPressed: onRetry, child: const Text('重试')),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('$e', textAlign: TextAlign.center),
+              if (onRetry != null) ...[
+                const SizedBox(height: 12),
+                FilledButton.tonal(onPressed: onRetry, child: const Text('重试')),
+              ],
             ],
-          ]),
+          ),
         ),
       ),
     );

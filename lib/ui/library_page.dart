@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
@@ -43,24 +44,26 @@ class _ViewTile extends ConsumerWidget {
         borderRadius: BorderRadius.circular(12),
         child: AspectRatio(
           aspectRatio: 16 / 7,
-          child: Stack(fit: StackFit.expand, children: [
-            NetImage(c?.posterFor(view, maxWidth: 800), placeholderIcon: Icons.video_library_outlined),
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [Colors.transparent, Colors.black54],
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              NetImage(c?.posterFor(view, maxWidth: 800), placeholderIcon: Icons.video_library_outlined),
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, Colors.black54],
+                  ),
                 ),
               ),
-            ),
-            Positioned(
-              left: 16,
-              bottom: 12,
-              child: Text(view.name,
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white)),
-            ),
-          ]),
+              Positioned(
+                left: 16,
+                bottom: 12,
+                child: Text(view.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white)),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -91,7 +94,8 @@ enum _Filter {
 
 /// 一个媒体库里的影片，往下滑自动加载。
 class LibraryPage extends ConsumerStatefulWidget {
-  const LibraryPage({super.key, required this.id, required this.name, this.collectionType});
+  const LibraryPage({super.key, required this.id, required this.name, this.collectionType, this.genreId, this.tagId});
+  final String? genreId, tagId;
   final String id;
   final String name;
   final String? collectionType;
@@ -108,13 +112,14 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   _Sort _sort = _Sort.added;
   _Filter _filter = _Filter.all;
   final _scroll = ScrollController();
+  int _seq = 0;
 
   String? get _types => switch (widget.collectionType) {
-        'movies' => 'Movie',
-        'tvshows' => 'Series',
-        'boxsets' => 'BoxSet',
-        _ => 'Movie,Series',
-      };
+    'movies' => 'Movie',
+    'tvshows' => 'Series',
+    'boxsets' => 'BoxSet',
+    _ => 'Movie,Series',
+  };
 
   @override
   void initState() {
@@ -132,7 +137,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   void _reset() {
+    _seq++;
     setState(() {
+      _loading = false;
       _items.clear();
       _total = -1;
       _error = null;
@@ -144,25 +151,28 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     if (_loading || (_total >= 0 && _items.length >= _total)) return;
     final c = ref.read(clientProvider);
     if (c == null) return;
+    final seq = _seq;
     setState(() => _loading = true);
     try {
       final page = await c.items(
-        parentId: widget.id,
+        parentId: widget.genreId == null && widget.tagId == null ? widget.id : null,
+        genreId: widget.genreId,
+        tagId: widget.tagId,
         includeTypes: _types,
         start: _items.length,
         sortBy: _sort.sortBy,
         sortOrder: _sort.order,
         filters: _filter.value,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _seq) return;
       setState(() {
         _items.addAll(page.items);
         _total = page.total;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (mounted && seq == _seq) setState(() => _error = e);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && seq == _seq) setState(() => _loading = false);
     }
   }
 
@@ -194,28 +204,310 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       ),
       body: _items.isEmpty && _error != null
           ? Center(
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text('$_error'),
-                const SizedBox(height: 12),
-                FilledButton.tonal(onPressed: _reset, child: const Text('重试')),
-              ]),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('$_error'),
+                  const SizedBox(height: 12),
+                  FilledButton.tonal(onPressed: _reset, child: const Text('重试')),
+                ],
+              ),
             )
           : _items.isEmpty && !_loading && _total == 0
-              ? const Center(child: Text('这里还没有内容'))
-              : GridView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.all(16),
-                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 140,
-                    childAspectRatio: 0.52,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
-                  ),
-                  itemCount: _items.length + (_loading ? 1 : 0),
-                  itemBuilder: (_, i) => i >= _items.length
-                      ? const Center(child: CircularProgressIndicator())
-                      : PosterCard(_items[i], width: double.infinity),
+          ? const Center(child: Text('这里还没有内容'))
+          : GridView.builder(
+              controller: _scroll,
+              padding: const EdgeInsets.all(16),
+              gridDelegate: posterGrid(context, MediaQuery.sizeOf(context).width - 32),
+              itemCount: _items.length + (_loading ? 1 : 0),
+              itemBuilder: (_, i) => i >= _items.length
+                  ? const Center(child: CircularProgressIndicator())
+                  : PosterCard(_items[i], width: double.infinity),
+            ),
+    );
+  }
+}
+
+class CategoriesPage extends ConsumerStatefulWidget {
+  const CategoriesPage({super.key});
+  @override
+  ConsumerState<CategoriesPage> createState() => _CategoriesPageState();
+}
+
+class _CategoriesPageState extends ConsumerState<CategoriesPage> {
+  bool _tags = false;
+  bool _busy = false;
+
+  Future<void> _pick() async {
+    setState(() => _busy = true);
+    try {
+      final page = await ref.read(clientProvider)!.items(includeTypes: 'Movie,Series', sortBy: 'Random', limit: 1);
+      if (!mounted) return;
+      if (page.items.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('暂无可选影片')));
+      } else {
+        openItem(context, page.items.first);
+      }
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = ref.watch(categoriesProvider);
+    return Scaffold(
+      appBar: const StageBar(),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text('分类', style: TextStyle(fontSize: 27, fontWeight: FontWeight.w800)),
                 ),
+                FilledButton.tonalIcon(
+                  onPressed: _busy ? null : _pick,
+                  icon: const Icon(Icons.casino_outlined, size: 18),
+                  label: const Text('随便看一部'),
+                ),
+                IconButton(
+                  tooltip: '媒体库',
+                  onPressed: () => context.push('/views'),
+                  icon: const Icon(Icons.video_library_outlined),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: AsyncBody(
+              value: data,
+              onRetry: () => ref.invalidate(categoriesProvider),
+              builder: (d) {
+                final tags = d.genres.isEmpty || (_tags && d.tags.isNotEmpty);
+                final rows = tags ? d.tags : d.genres;
+                return Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                      child: Row(
+                        children: [
+                          ChoiceChip(
+                            label: Text('类型  ${d.genres.length}'),
+                            selected: !tags,
+                            onSelected: d.genres.isEmpty ? null : (_) => setState(() => _tags = false),
+                          ),
+                          const SizedBox(width: 10),
+                          ChoiceChip(
+                            label: Text('标签  ${d.tags.length}'),
+                            selected: tags,
+                            onSelected: d.tags.isEmpty ? null : (_) => setState(() => _tags = true),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (rows.isEmpty)
+                      const EmptyPanel(Icons.sell_outlined, '媒体库中还没有类型或标签')
+                    else
+                      Expanded(
+                        child: RefreshIndicator(
+                          onRefresh: () => ref.refresh(categoriesProvider.future),
+                          child: GridView.builder(
+                            key: PageStorageKey(tags),
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: EdgeInsets.fromLTRB(16, 0, 16, navInset(context)),
+                            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                              maxCrossAxisExtent: 255,
+                              mainAxisExtent: 64 + MediaQuery.textScalerOf(context).scale(16) * 1.8,
+                              crossAxisSpacing: 11,
+                              mainAxisSpacing: 11,
+                            ),
+                            itemCount: rows.length,
+                            itemBuilder: (_, i) => _CategoryTile(rows[i], tags, i),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CategoryTile extends StatelessWidget {
+  const _CategoryTile(this.entry, this.tags, this.index);
+  final CategoryEntry entry;
+  final bool tags;
+  final int index;
+  static const _tones = [
+    [0xFF26846D, 0xFF143943],
+    [0xFF2B873E, 0xFF173F2A],
+    [0xFFA8417D, 0xFF532130],
+    [0xFF978331, 0xFF414C1B],
+    [0xFF986838, 0xFF503825],
+    [0xFF307C96, 0xFF193E5B],
+    [0xFF3C679D, 0xFF1E214D],
+    [0xFF6254B1, 0xFF322467],
+    [0xFF983B94, 0xFF461C43],
+    [0xFF5359B5, 0xFF202752],
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = _tones[index % _tones.length];
+    return Material(
+      borderRadius: BorderRadius.circular(13),
+      clipBehavior: Clip.antiAlias,
+      child: Ink(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: tone.map(Color.new).toList(),
+          ),
+        ),
+        child: InkWell(
+          onTap: () => context.push(
+            Uri(
+              path: '/library/filter',
+              queryParameters: {'name': entry.name, (tags ? 'tag' : 'genre'): entry.id},
+            ).toString(),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.end,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  entry.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: Colors.white),
+                ),
+                const SizedBox(height: 3),
+                Text('${entry.count} 部', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class CollectionPage extends ConsumerWidget {
+  const CollectionPage({super.key, this.history = false});
+  final bool history;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = history ? historyProvider : favoritesProvider;
+    final data = ref.watch(provider);
+    return Scaffold(
+      appBar: history ? AppBar(title: const Text('观看历史')) : const StageBar(),
+      body: AsyncBody(
+        value: data,
+        onRetry: () => ref.invalidate(provider),
+        builder: (page) => RefreshIndicator(
+          onRefresh: () => ref.refresh(provider.future),
+          child: _CollectionGrid(key: ObjectKey(page.items), history: history, first: page),
+        ),
+      ),
+    );
+  }
+}
+
+class _CollectionGrid extends ConsumerStatefulWidget {
+  const _CollectionGrid({super.key, required this.history, required this.first});
+  final bool history;
+  final ItemPage first;
+  @override
+  ConsumerState<_CollectionGrid> createState() => _CollectionGridState();
+}
+
+class _CollectionGridState extends ConsumerState<_CollectionGrid> {
+  late final _items = [...widget.first.items];
+  late int _total = widget.first.total;
+  bool _loading = false;
+  bool _error = false;
+  Future<void> _more() async {
+    if (_loading || _items.length >= _total) return;
+    setState(() {
+      _loading = true;
+      _error = false;
+    });
+    final client = ref.read(clientProvider)!;
+    try {
+      final p = await (widget.history ? client.history(start: _items.length) : client.favorites(start: _items.length));
+      if (!mounted) return;
+      setState(() {
+        _items.addAll(p.items);
+        _total = p.items.isEmpty ? _items.length : p.total;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _error = true);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<ScrollNotification>(
+      onNotification: (n) {
+        if (!_error && n.metrics.extentAfter < 500) _more();
+        return false;
+      },
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          if (!widget.history)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 14),
+                child: Row(
+                  children: [
+                    const Text('我的收藏', style: TextStyle(fontSize: 27, fontWeight: FontWeight.w800)),
+                    const SizedBox(width: 12),
+                    Text('$_total 部', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                  ],
+                ),
+              ),
+            ),
+          if (_items.isEmpty)
+            SliverToBoxAdapter(
+              child: EmptyPanel(
+                widget.history ? Icons.history : Icons.folder_open_rounded,
+                widget.history ? '还没有观看记录' : '还没有收藏。在详情页点心形按钮就会出现在这里',
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverGrid.builder(
+                gridDelegate: posterGrid(context, MediaQuery.sizeOf(context).width - 32),
+                itemCount: _items.length,
+                itemBuilder: (_, i) => PosterCard(_items[i], width: double.infinity),
+              ),
+            ),
+          if (_items.length < _total)
+            SliverToBoxAdapter(
+              child: Center(
+                child: _loading
+                    ? const CircularProgressIndicator()
+                    : TextButton(onPressed: _more, child: Text(_error ? '加载失败，重试' : '加载更多')),
+              ),
+            ),
+          SliverToBoxAdapter(child: SizedBox(height: widget.history ? 32 : navInset(context))),
+        ],
+      ),
     );
   }
 }
