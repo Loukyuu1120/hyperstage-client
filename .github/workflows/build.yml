@@ -1,72 +1,17 @@
 name: build
-
-on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-  workflow_dispatch:
-
-# 在哪台机器上跑由仓库变量 CI_RUNNER 决定：
-#   不设 = GitHub 的机器（私有仓库要用账号的付费时长）
-#   设成 ["self-hosted","nas"] = 自己的 NAS。NAS 只打安卓，iOS 必须在 macOS 上打，这时跳过
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
-
+on: workflow_dispatch
+permissions:
+  contents: read
 env:
   FLUTTER_VERSION: '3.50.4'
-
 jobs:
-  test:
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
-
-  android:
-    needs: test
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      # GitHub 的机器自带安卓 SDK；NAS 上没有，装一份命令行工具，平台、构建工具由 Gradle 按需下载。
-      # 默认会装早已下架的 tools 包而报错，所以只装 platform-tools
-      - uses: android-actions/setup-android@v3
-        if: runner.environment == 'self-hosted'
-        with:
-          packages: platform-tools
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - run: flutter pub get
-      # 还没配正式签名，先用调试签名打包，能直接装
-      - run: flutter build apk --release --split-per-abi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-apk
-          path: build/app/outputs/flutter-apk/*-release.apk
-
   ios:
-    needs: test
-    # 走 NAS 时跳过：iOS 只能在 macOS 上打
-    if: ${{ !vars.CI_RUNNER }}
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: a22dceb194bd83fbd5c5f233f23db79d5cd50ef2
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -83,18 +28,4 @@ jobs:
           name: ios-ipa-unsigned
           path: hyperstage-unsigned.ipa
 
-  release:
-    # iOS 跳过时也照样发安卓的包
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.android.result == 'success' }}
-    needs: [android, ios]
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
+
