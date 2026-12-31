@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show compute;
 import 'package:file_picker/file_picker.dart';
-import 'package:screen_brightness/screen_brightness.dart';
+
+import '../../state/system_level_drag.dart';
 
 import 'comments.dart';
 import 'picture_panel.dart';
@@ -22,13 +23,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
-/// 播放页的一项额外菜单（换版本、选集之类）。
-class PlayerMenuItem {
-  PlayerMenuItem(this.label, this.selected, this.onTap);
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-}
+import '../../state/playback_options.dart';
+import 'player_menu.dart';
+export 'player_menu.dart' show PlayerMenuItem;
 
 /// 播放器外壳：画面加一套仿 SenPlayer 的控件。
 /// 顶栏：关闭、转屏、倍速；信息行：硬解/编码/分辨率/帧率/码率；
@@ -37,6 +34,9 @@ class StagePlayerView extends StatefulWidget {
   const StagePlayerView({
     super.key,
     required this.player,
+    required this.options,
+    required this.onFinish,
+    required this.canSkip,
     required this.controller,
     required this.color,
     required this.title,
@@ -68,6 +68,9 @@ class StagePlayerView extends StatefulWidget {
   final ValueChanged<Duration>? seekDisc;
   final List<PlayerMenuItem>? discAudio;
   final Player player;
+  final PlaybackOptions options;
+  final VoidCallback onFinish;
+  final bool Function() canSkip;
   final VideoController controller;
   final VideoColor color;
   final String title;
@@ -118,12 +121,12 @@ class _StagePlayerViewState extends State<StagePlayerView> {
 
   List<Comment> _comments = [];
   bool _showComments = false;
-  double _brightness = .5;
-  bool _left = false;
+  SystemLevelDrag? _levels;
+  bool _verticalActive = false;
   String? _hud;
   int _origin = 0;
   double _distance = 0;
-  final _screen = ScreenBrightness.instance;
+  bool _askingBrightness = false;
 
   http.Client? _request;
   int _generation = 0;
@@ -326,21 +329,57 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     });
   }
 
-  double _level = 0;
-  void _vertical(DragUpdateDetails d) {
-    _level = (_level - d.delta.dy / context.size!.height * 1.4).clamp(_left ? 0.01 : 0.0, 1.0);
-    if (_left) {
-      _brightness = _level;
-      _screen.setApplicationScreenBrightness(_level).catchError((_) {
-        if (mounted && _hud != null) setState(() => _hud = '亮度调节不可用');
-      });
-    } else {
-      p.setVolume(_level * 100);
+  void _startVertical(DragStartDetails d) {
+    _hide?.cancel();
+    _verticalActive = true;
+    final brightness = d.localPosition.dx < context.size!.width / 2;
+    final label = brightness ? '系统亮度' : '媒体音量';
+    _levels?.cancel();
+    _levels = SystemLevelDrag(
+      brightness: brightness,
+      onValue: (v) {
+        if (mounted && _verticalActive) setState(() => _hud = '$label   ${(v * 100).round()}%');
+      },
+      onError: (code) {
+        if (!mounted) return;
+        if (brightness && code == 'permission') {
+          _brightnessPermission();
+        } else {
+          _message('$label 调节不可用，请使用系统控制中心');
+        }
+      },
+    );
+  }
+
+  Future<void> _brightnessPermission() async {
+    if (_askingBrightness) return;
+    _askingBrightness = true;
+    try {
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('允许调节系统亮度？'),
+          content: const Text('左侧滑动会改变整台设备的屏幕亮度，退出播放后仍然生效。请在系统设置中允许放映台修改系统设置，返回后再滑动。'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('去设置')),
+          ],
+        ),
+      );
+      if (open == true && mounted) await SystemLevelDrag.channel.invokeMethod<void>('settings');
+    } catch (_) {
+      if (mounted) _message('请在系统设置中为放映台开启「修改系统设置」权限');
+    } finally {
+      _askingBrightness = false;
     }
-    setState(() => _hud = '${_left ? "亮度" : "音量"}   ${(_level * 100).round()}%');
+  }
+
+  void _vertical(DragUpdateDetails d) {
+    _levels?.adjust(-d.delta.dy / context.size!.height * 1.4);
   }
 
   void _finish() {
+    _verticalActive = false;
     setState(() {
       _hud = null;
       _dragging = null;
@@ -352,12 +391,23 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   void initState() {
     super.initState();
     if (_name.isNotEmpty) _lookup();
-    _screen.application.then((v) => _brightness = v).catchError((_) => .5);
+
     _subs.add(
       p.stream.playing.listen((playing) {
         if (mounted) {
           setState(() {});
           if (playing) _bumpHide();
+        }
+      }),
+    );
+    _subs.add(
+      p.stream.position.listen((_) {
+        if (!mounted || !widget.canSkip() || !p.state.playing || widget.color.nativePlayback.position != null) return;
+        if (!widget.options.atCredits(_position, _duration)) {
+          _skipped = false;
+        } else if (!_skipped) {
+          _skipped = true;
+          widget.onFinish();
         }
       }),
     );
@@ -372,7 +422,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   void dispose() {
     _hide?.cancel();
     _infoTimer?.cancel();
-    _screen.resetApplicationScreenBrightness().catchError((_) {});
+    _levels?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
@@ -505,16 +555,105 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     if (mounted) _bumpHide();
   }
 
+  bool _skipped = false;
+  PlaybackOptions get options => widget.options;
+
+  Future<void> _decode(bool software) async {
+    final native = p.platform;
+    if (native is! NativePlayer) {
+      _message('当前播放器无法切换解码器');
+      return;
+    }
+    try {
+      final value = software ? 'no' : (Platform.isIOS ? 'videotoolbox-copy' : 'auto');
+      await native.setProperty('hwdec', value);
+      if (!mounted) return;
+      final actual = await native.getProperty('hwdec');
+      if (!mounted) return;
+      if (software != (actual == 'no')) {
+        _message('解码器切换失败');
+        return;
+      }
+      options.software = software;
+      _message(software ? '已切换软解码' : '优先硬解码，不支持时自动回退');
+      _readInfo();
+    } catch (_) {
+      if (mounted) _message('解码器切换失败');
+    }
+  }
+
+  List<PlayerMenuItem> _markers() => [
+    for (final intro in [true, false])
+      PlayerMenuItem(
+        '标记当前进度为${intro ? '片头' : '片尾'}',
+        false,
+        () {
+          final pos = _position, length = _duration;
+          if (pos <= Duration.zero || pos >= length) {
+            _message('请在播放中标记有效位置');
+            return;
+          }
+          final value = intro ? pos : length - pos;
+          if (value + options.mark(!intro) >= length) {
+            _message('片头与片尾不能重叠');
+            return;
+          }
+          options.setMark(intro, value);
+        },
+        detail: '已标记时长 · ${_fmt(options.mark(intro))}',
+        keepOpen: true,
+      ),
+    for (final intro in [true, false])
+      PlayerMenuItem('自动跳过${intro ? '片头' : '片尾'}', options.enabled(intro), () {
+        if (!options.enabled(intro) && options.mark(intro) == Duration.zero) {
+          _message('请先标记跳过位置');
+          return;
+        }
+        options.toggle(intro);
+      }, keepOpen: true),
+    PlayerMenuItem('清除标记', false, () {
+      for (final intro in [true, false]) {
+        options.setMark(intro, Duration.zero);
+        if (options.enabled(intro)) options.toggle(intro);
+      }
+    }, keepOpen: true),
+  ];
+
   void _more() {
     final until = widget.color.nativePlayback.sleepUntil;
-    _sheet('播放选项', [
-      PlayerMenuItem('播放信息', false, _showStats),
-      PlayerMenuItem('保存原画截图', false, _capture),
-      PlayerMenuItem(until == null ? '定时暂停' : '定时暂停 · ${_clock(until)}', until != null, _sleep),
-      PlayerMenuItem('后退 10 秒', false, () => _jump(-10)),
-      PlayerMenuItem('快进 10 秒', false, () => _jump(10)),
-      if (widget.moreItems != null && widget.moreItems!.length > 1)
-        PlayerMenuItem(widget.moreTitle, false, () => _sheet(widget.moreTitle, widget.moreItems!)),
+    _sheet(null, [
+      PlayerMenuItem.branch(
+        options.software ? '软解码' : '硬解码',
+        Icons.memory,
+        () => [
+          PlayerMenuItem('硬解码 (HW/GPU)', !options.software, () => _decode(false)),
+          PlayerMenuItem('软解码 (SW/CPU)', options.software, () => _decode(true)),
+        ],
+      ),
+      PlayerMenuItem.branch(
+        options.order.label,
+        Icons.queue_music,
+        () => [
+          for (final order in PlayOrder.values)
+            PlayerMenuItem(order.label, options.order == order, () => options.order = order),
+        ],
+      ),
+      PlayerMenuItem.branch('片头片尾', Icons.movie_outlined, _markers),
+      PlayerMenuItem.branch(
+        '更多',
+        Icons.more_horiz,
+        () => [
+          PlayerMenuItem('画面比例', false, _aspect),
+          PlayerMenuItem('画面与色彩', false, _adjustPicture),
+          PlayerMenuItem('播放信息', false, _showStats),
+          PlayerMenuItem('保存原画截图', false, _capture),
+          PlayerMenuItem(until == null ? '定时暂停' : '定时暂停 · ${_clock(until)}', until != null, _sleep),
+          PlayerMenuItem('后退 10 秒', false, () => _jump(-10)),
+          PlayerMenuItem('快进 10 秒', false, () => _jump(10)),
+          if (widget.moreItems != null && widget.moreItems!.length > 1)
+            PlayerMenuItem.branch(widget.moreTitle, Icons.layers_outlined, () => widget.moreItems!),
+        ],
+      ),
     ]);
   }
 
@@ -543,42 +682,20 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     setState(() {});
   }
 
-  Future<void> _sheet(String title, List<PlayerMenuItem> items) async {
+  Future<void> _sheet(String? title, List<PlayerMenuItem> items, {bool left = false}) async {
     _hide?.cancel();
-    await showModalBottomSheet<void>(
+    final action = await showGeneralDialog<VoidCallback>(
       context: context,
-      backgroundColor: const Color(0xEE1A1A20),
-      isScrollControlled: true,
-      constraints: const BoxConstraints(maxWidth: 560),
-      builder: (c) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(c).size.height * 0.8),
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                child: Text(
-                  title,
-                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
-                ),
-              ),
-              for (final it in items)
-                ListTile(
-                  title: Text(it.label, style: TextStyle(color: it.selected ? const Color(0xFF9D8BFF) : Colors.white)),
-                  trailing: it.selected ? const Icon(Icons.check, color: Color(0xFF9D8BFF)) : null,
-                  onTap: () {
-                    Navigator.pop(c);
-                    it.onTap();
-                  },
-                ),
-            ],
-          ),
-        ),
-      ),
+      useRootNavigator: false,
+      barrierDismissible: true,
+      barrierLabel: '关闭菜单',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 150),
+      pageBuilder: (_, _, _) => PlayerMenu(items, title: title, left: left),
     );
-    if (mounted) _bumpHide();
+    if (!mounted) return;
+    _bumpHide();
+    action?.call();
   }
 
   String _trackLabel(String? title, String? lang, String? codec, int i) {
@@ -627,7 +744,30 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     ]);
   }
 
-  PictureSettings _picture = defaultPicture;
+  late PictureSettings _picture = (
+    mode: PictureMode.values.asNameMap()[options.aspect] ?? PictureMode.original,
+    zoom: 1.0,
+  );
+  void _setPicture(PictureSettings value) {
+    if (!mounted) return;
+    if (value.mode != _picture.mode) options.aspect = value.mode.name;
+    setState(() => _picture = value);
+  }
+
+  void _aspect() => _sheet(null, [
+    for (final mode in PictureMode.values)
+      PlayerMenuItem(
+        switch (mode) {
+          PictureMode.original => '适应屏幕',
+          PictureMode.crop => '裁剪全屏',
+          PictureMode.stretch => '拉伸全屏',
+          _ => mode.label,
+        },
+        mode == _picture.mode,
+        () => _setPicture((mode: mode, zoom: 1.0)),
+      ),
+    PlayerMenuItem('缩放与色彩', false, _adjustPicture, icon: Icons.tune),
+  ], left: true);
 
   Future<void> _adjustPicture() async {
     _hide?.cancel();
@@ -641,7 +781,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
       builder: (_) => PicturePanel(
         _picture,
         (value) {
-          if (mounted) setState(() => _picture = value);
+          _setPicture(value);
         },
         color: widget.color,
         allowNative: !widget.disc,
@@ -649,7 +789,13 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     );
     if (native == true && mounted) {
       final signal = widget.color.signal;
-      final error = await widget.color.nativePlayback.open(p, signal.profile, signal.transfer, onNext: widget.onNext);
+      final error = await widget.color.nativePlayback.open(
+        p,
+        signal.profile,
+        signal.transfer,
+        onNext: widget.onFinish,
+        credits: options.enabled(false) ? options.mark(false) : Duration.zero,
+      );
       if (mounted && error != null) _message(error);
     }
   }
@@ -673,6 +819,8 @@ class _StagePlayerViewState extends State<StagePlayerView> {
             _bumpHide();
             onTap();
           },
+    constraints: const BoxConstraints(minWidth: 42, minHeight: 44),
+    padding: const EdgeInsets.all(5),
     icon: Icon(icon, size: size),
     color: Colors.white,
     disabledColor: Colors.white24,
@@ -695,7 +843,8 @@ class _StagePlayerViewState extends State<StagePlayerView> {
             child: Video(
               controller: widget.controller,
               controls: NoVideoControls,
-              fit: compact ? BoxFit.contain : _picture.mode.fit,
+              aspectRatio: compact ? null : _picture.mode.ratio,
+              fit: compact || _picture.mode.ratio != null ? BoxFit.contain : _picture.mode.fit,
               filterQuality: FilterQuality.medium,
               pauseUponEnteringBackgroundMode: !Platform.isIOS || mode == null,
               subtitleViewConfiguration: const SubtitleViewConfiguration(visible: false),
@@ -808,19 +957,13 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                 : () {
                     if (_dragging != null) _finish();
                   },
-            onVerticalDragStart: _locked
-                ? null
-                : (d) {
-                    _hide?.cancel();
-                    _left = d.localPosition.dx < context.size!.width / 2;
-                    _level = _left ? _brightness : p.state.volume / 100;
-                  },
+            onVerticalDragStart: _locked ? null : _startVertical,
             onVerticalDragUpdate: _locked ? null : _vertical,
             onVerticalDragEnd: _locked ? null : (_) => _finish(),
             onVerticalDragCancel: _locked
                 ? null
                 : () {
-                    if (_dragging == null && _hud != null) _finish();
+                    if (_verticalActive) _finish();
                   },
             onDoubleTap: _locked ? null : () => p.playOrPause(),
           ),
@@ -916,8 +1059,9 @@ class _StagePlayerViewState extends State<StagePlayerView> {
               Row(
                 children: [
                   _icon(Icons.close, widget.onClose, tip: '关闭'),
-                  if (Platform.isIOS && available >= 310)
+                  if (Platform.isIOS && available >= 370)
                     const SizedBox.square(dimension: 44, child: UiKitView(viewType: 'hyperstage/route')),
+                  _icon(Icons.aspect_ratio, _aspect, tip: '画面'),
                   _icon(Icons.screen_rotation, _rotate, tip: '转屏'),
                   if (statusRow)
                     const Spacer()
@@ -941,15 +1085,19 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                     ),
                   ],
                   if (PlaybackMode.of(context) != null) ...[
-                    _icon(Icons.picture_in_picture_alt, () {
+                    _icon(Icons.close_fullscreen, () {
                       ScaffoldMessenger.of(context).clearSnackBars();
                       PlaybackHost.of(context)!.minimize();
                     }, tip: '应用内小窗'),
                     if (Platform.isAndroid || Platform.isIOS)
-                      _icon(Icons.open_in_new, () async {
+                      _icon(Icons.picture_in_picture_alt, () async {
                         final portrait = (p.state.height ?? 0) > (p.state.width ?? 0);
                         final ok = await PlaybackHost.of(context)!.enterSystem(portrait);
-                        if (!ok && mounted) _message('系统画中画不可用，请检查手机的画中画权限');
+                        if (!ok && mounted) {
+                          _message(
+                            Platform.isIOS ? '画中画未启动，请等画面播放后重试。自动小窗可在「设置 → 通用 → 画中画」开启' : '系统画中画不可用，请检查手机的画中画权限',
+                          );
+                        }
                       }, tip: '系统画中画'),
                   ],
                   TextButton(
@@ -977,7 +1125,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                       _icon(until == null ? Icons.timer_outlined : Icons.timer, _sleep, tip: '定时暂停', size: 23),
                     const Spacer(),
                   ],
-                  _icon(Icons.aspect_ratio, _adjustPicture, tip: '画面'),
+
                   _icon(Icons.graphic_eq, _audio, tip: '音轨'),
                   _icon(Icons.subtitles_outlined, _subtitle, tip: '字幕'),
                   _icon(_showComments ? Icons.chat_bubble : Icons.chat_bubble_outline, _commentsMenu, tip: '弹幕'),

@@ -30,6 +30,8 @@ class PlaybackHostState extends State<PlaybackHost> with WidgetsBindingObserver 
 
   void attach(Player player) {
     if (!Platform.isIOS) return;
+    if (identical(player, _player)) return;
+    _playing?.cancel();
     _player = player;
     _sync('attach');
     _sync('playing', player.state.playing);
@@ -114,10 +116,14 @@ class PlaybackHostState extends State<PlaybackHost> with WidgetsBindingObserver 
   }
 
   Future<bool> enterSystem(bool portrait) async {
-    setState(() => system = true);
     final nav = _nav;
     try {
-      await WidgetsBinding.instance.endOfFrame;
+      // Android captures our layout. AVKit uses its own layer and reports
+      // activation through 'changed', even when Flutter frames are suspended.
+      if (Platform.isAndroid) {
+        setState(() => system = true);
+        await WidgetsBinding.instance.endOfFrame;
+      }
       if (!mounted || _page == null || nav != _nav) return false;
       if (await channel.invokeMethod<bool>('enter', portrait) == true) return true;
     } on PlatformException catch (_) {

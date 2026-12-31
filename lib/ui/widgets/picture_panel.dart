@@ -5,9 +5,15 @@ import '../../state/video_color.dart';
 enum PictureMode {
   original('完整显示', BoxFit.contain),
   crop('裁切铺满', BoxFit.cover),
-  stretch('拉伸铺满', BoxFit.fill);
+  stretch('拉伸铺满', BoxFit.fill),
+  classic('4:3', BoxFit.fill, 4 / 3),
+  five('5:4', BoxFit.fill, 5 / 4),
+  wide('16:9', BoxFit.fill, 16 / 9),
+  cinema('21:9', BoxFit.fill, 21 / 9),
+  scope('2.39:1', BoxFit.fill, 2.39);
 
-  const PictureMode(this.label, this.fit);
+  const PictureMode(this.label, this.fit, [this.ratio]);
+  final double? ratio;
   final String label;
   final BoxFit fit;
 }
@@ -68,7 +74,7 @@ class _PicturePanelState extends State<PicturePanel> {
             ),
             Row(
               children: [
-                for (final mode in PictureMode.values)
+                for (final mode in PictureMode.values.take(3))
                   Expanded(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 2),

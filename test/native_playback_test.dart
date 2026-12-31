@@ -77,8 +77,11 @@ void main() {
   test('原生播放结束只触发一次下一集，不重播片尾', () async {
     final player = TestPlayer();
     var next = 0;
-    messenger.setMockMethodCallHandler(channel, (_) async => {'ms': 60000, 'ended': true});
-    await NativePlayback().open(player, 5, 'pq', onNext: () => next++);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.arguments['credits'], 10000);
+      return {'ms': 50000, 'ended': true};
+    });
+    await NativePlayback().open(player, 5, 'pq', credits: const Duration(seconds: 10), onNext: () => next++);
     expect(next, 1);
     expect(player.state.playing, isFalse);
   });

@@ -38,7 +38,13 @@ class NativePlayback {
     if (_owner == this) channel.invokeMethod<void>('close').catchError((_) {});
   }
 
-  Future<String?> open(Player player, int profile, String transfer, {void Function()? onNext}) async {
+  Future<String?> open(
+    Player player,
+    int profile,
+    String transfer, {
+    void Function()? onNext,
+    Duration credits = Duration.zero,
+  }) async {
     if (_owner != null || _closed) return null;
     final list = player.state.playlist;
     if (list.medias.isEmpty) return '没有可播放的片源';
@@ -77,6 +83,7 @@ class NativePlayback {
       final result = await channel.invokeMapMethod<String, dynamic>('play', {
         'url': media.uri,
         'ms': start.inMilliseconds,
+        if (credits > Duration.zero) 'credits': credits.inMilliseconds,
         'profile': profile,
         'transfer': transfer,
         'agent': media.httpHeaders?['User-Agent'],

@@ -43,18 +43,19 @@ post_install do |installer|
 
     # Feed the already rendered frame to AVKit before the texture is recycled.
     # Compile a project-local copy only, never change the shared pub cache.
-    file = target.source_build_phase.files.find { |f| f.file_ref.path.end_with?('TextureSW.swift') }
-    raise 'media_kit_video software texture missing' unless file
-    original = file.file_ref.real_path.read
-    anchor = 'textureContexts.pushAsReady(textureContext!)'
-    raise 'Check media_kit_video frame hook' unless original.include?(anchor)
-    output = installer.sandbox.root + 'StageTextureSW.swift'
-    output.write(original.sub(anchor, <<~SWIFT))
-      NotificationCenter.default.post(name: Notification.Name("StageRenderedFrame"),
-        object: textureContext!.pixelBuffer)
-      #{anchor}
-    SWIFT
-    file.file_ref = installer.pods_project.main_group.new_file(output.to_s)
+    %w[TextureSW TextureHW].each do |texture|
+      file = target.source_build_phase.files.find { |f| f.file_ref.path.end_with?("/#{texture}.swift") || f.file_ref.path == "#{texture}.swift" }
+      raise "media_kit_video #{texture} missing" unless file
+      original = file.file_ref.real_path.read
+      anchor = 'textureContexts.pushAsReady(textureContext!)'
+      raise 'Check media_kit_video frame hook' unless original.include?(anchor)
+      output = installer.sandbox.root + "Stage#{texture}.swift"
+      output.write(original.sub(anchor, <<~SWIFT))
+        NotificationCenter.default.post(name: Notification.Name("StageRenderedFrame"),
+          object: textureContext!.pixelBuffer, userInfo: ["gpu": #{texture == 'TextureHW'}])
+        #{anchor}
+      SWIFT
+      file.file_ref = installer.pods_project.main_group.new_file(output.to_s)
+    end
   end
 end
-

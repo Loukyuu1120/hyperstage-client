@@ -2,6 +2,11 @@ package com.loukyuu.hyperstage
 
 import android.app.PictureInPictureParams
 import android.content.res.Configuration
+import android.content.Intent
+import android.media.AudioManager
+import android.net.Uri
+import android.provider.Settings
+import kotlin.math.roundToInt
 import android.os.Build
 import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
@@ -26,6 +31,43 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val audio = getSystemService(AudioManager::class.java)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hyperstage/levels").setMethodCallHandler { call, result ->
+            try {
+                val value = (call.arguments as? Number)?.toDouble()?.coerceIn(0.0, 1.0)
+                when (call.method) {
+                    "settings" -> {
+                        startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                        result.success(null)
+                    }
+                    "brightness" -> {
+                        if (value != null && !Settings.System.canWrite(this)) {
+                            result.error("permission", "WRITE_SETTINGS", null)
+                        } else {
+                            val key = Settings.System.SCREEN_BRIGHTNESS
+                            if (value != null) {
+                                check(Settings.System.putInt(contentResolver, key, (value * 255).roundToInt().coerceAtLeast(1)))
+                            }
+                            result.success((Settings.System.getInt(contentResolver, key) / 255.0).coerceIn(0.0, 1.0))
+                        }
+                    }
+                    "volume" -> {
+                        val stream = AudioManager.STREAM_MUSIC
+                        val min = if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0
+                        val steps = audio.getStreamMaxVolume(stream) - min
+                        check(!audio.isVolumeFixed && steps > 0)
+                        if (value != null) {
+                            val target = min + (value * steps).roundToInt()
+                            if (target != audio.getStreamVolume(stream)) audio.setStreamVolume(stream, target, 0)
+                        }
+                        result.success((audio.getStreamVolume(stream) - min).toDouble() / steps)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (_: Exception) {
+                result.error("unavailable", "System control unavailable", null)
+            }
+        }
         hdr = NativeHdr(this, flutterEngine.dartExecutor.binaryMessenger)
         pip = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hyperstage/pip").also { channel ->
             channel.setMethodCallHandler { call, result ->

@@ -14,6 +14,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../api/client.dart';
 import '../api/online.dart';
 import '../state/session.dart';
+import '../state/online.dart' show preferencesProvider;
+import '../state/playback_options.dart';
 import '../state/video_color.dart';
 import 'online_detail_page.dart';
 import 'widgets/stage_player.dart';
@@ -39,11 +41,15 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   late final Player _player = Player();
   late final VideoColor _color;
   PlaybackHostState? _host;
+  late final _options = PlaybackOptions(
+    ref.read(preferencesProvider),
+    '${ref.read(sessionProvider)!.serverId}.${ref.read(sessionProvider)!.userId}',
+  );
   late final VideoController _video = VideoController(
     _player,
     configuration: VideoControllerConfiguration(
       enableHardwareAcceleration: !Platform.isIOS,
-      hwdec: Platform.isIOS ? 'videotoolbox-copy' : null,
+      hwdec: _options.software ? 'no' : (Platform.isIOS ? 'videotoolbox-copy' : 'auto'),
     ),
   );
   late final HyperStageClient _client = ref.read(clientProvider)!;
@@ -67,6 +73,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   @override
   void initState() {
     super.initState();
+    _options.scope = 'online.$sourceId.${show.id}';
     _color = VideoColor(_player);
     PlayerScreen.enter();
     _host = PlaybackHost.of(context);
@@ -85,7 +92,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
       ..add(_player.stream.error.listen(_onError))
       ..add(
         _player.stream.completed.listen((done) {
-          if (done && _ready && _index + 1 < show.episodes.length) _openEpisode(_index + 1, 0);
+          if (done && mounted && _ready) _finish();
         }),
       );
     _saveTimer = Timer.periodic(const Duration(seconds: 10), (_) => _save());
@@ -107,10 +114,25 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     }
   }
 
+  void _finish() {
+    if (!_ready) return;
+    final next = _options.order.next(_index, show.episodes.length);
+    if (next != null) {
+      _openEpisode(next, 0);
+    } else if (!_player.state.completed) {
+      _player.pause();
+      _player.seek(_player.state.duration);
+    }
+  }
+
   Future<void> _openEpisode(int i, int startMs) async {
     final seq = ++_seq;
-    await _save();
-    if (!mounted) return;
+    final saved = _save();
+    if (_ready && _player.state.playing) _player.pause();
+    _ready = false;
+    _directTimer?.cancel();
+    await saved;
+    if (!mounted || seq != _seq) return;
     setState(() {
       _index = i;
       _error = null;
@@ -123,7 +145,11 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
       if (seq != _seq || !mounted) return;
       _play = p;
       final direct = pickDirect(p, sourceId);
-      await _start(direct ?? p.relayUrl, direct: direct != null, startMs: startMs);
+      await _start(
+        direct ?? p.relayUrl,
+        direct: direct != null,
+        startMs: _options.start(Duration(milliseconds: startMs)).inMilliseconds,
+      );
     } catch (e) {
       if (seq == _seq && mounted) setState(() => _error = '$e');
     }
@@ -218,6 +244,9 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
         episodeNumber: multi ? episodeNumber(show.episodes[_index].name) : null,
         player: _player,
         controller: _video,
+        options: _options,
+        onFinish: _finish,
+        canSkip: () => mounted && _ready,
         color: _color,
         title: title,
         onClose: _close,

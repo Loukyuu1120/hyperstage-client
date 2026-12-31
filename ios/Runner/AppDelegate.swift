@@ -1,6 +1,7 @@
 import Flutter
 import UIKit
 import AVKit
+import MediaPlayer
 import Accelerate
 
 @main
@@ -12,12 +13,14 @@ import Accelerate
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  private var levels: StageLevels?
   private var hdr: NativeHDR?
   private var pip: StagePiP?
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "StagePiP") {
+      levels = StageLevels(registrar.messenger())
       pip = StagePiP(registrar.messenger())
       hdr = NativeHDR(registrar.messenger())
       registrar.register(StageRouteFactory(), withId: "hyperstage/route")
@@ -25,6 +28,54 @@ import Accelerate
   }
 }
 
+
+private final class StageLevels {
+  private let channel: FlutterMethodChannel
+  private let volume = MPVolumeView(frame: CGRect(x: -300, y: -100, width: 240, height: 40))
+  private var cleanup: DispatchWorkItem?
+
+  init(_ messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "hyperstage/levels", binaryMessenger: messenger)
+    volume.isAccessibilityElement = false
+    volume.accessibilityElementsHidden = true
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self,
+            let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+              .filter({ $0.activationState == .foregroundActive }).flatMap({ $0.windows })
+              .first(where: { $0.isKeyWindow }) else {
+        result(FlutterError(code: "unavailable", message: nil, details: nil)); return
+      }
+      let level = (call.arguments as? NSNumber).map { min(1.0, max(0.0, $0.doubleValue)) }
+      switch call.method {
+      case "brightness":
+        let screen = window.windowScene?.screen ?? UIScreen.main
+        if let level = level { screen.brightness = CGFloat(level) }
+        result(Double(screen.brightness))
+      case "volume":
+        if self.volume.superview !== window {
+          window.addSubview(self.volume)
+          self.volume.layoutIfNeeded()
+        }
+        self.cleanup?.cancel()
+        let remove = DispatchWorkItem { [weak self] in self?.volume.removeFromSuperview() }
+        self.cleanup = remove
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: remove)
+        if let level = level {
+          guard let slider = self.volume.subviews.compactMap({ $0 as? UISlider }).first, slider.isEnabled else {
+            result(FlutterError(code: "unavailable", message: nil, details: nil)); return
+          }
+          slider.setValue(Float(level), animated: false)
+          slider.sendActions(for: .valueChanged)
+          slider.sendActions(for: .touchUpInside)
+          result(Double(slider.value))
+        } else {
+          result(Double(AVAudioSession.sharedInstance().outputVolume))
+        }
+      default: result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+}
 
 private final class StageRouteFactory: NSObject, FlutterPlatformViewFactory {
   func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
@@ -50,6 +101,9 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
   private var controller: AVPictureInPictureController?
   private var playing = false
   private var starting = false
+  private var attached = false
+  private var startReply: FlutterResult?
+  private var startID = 0
   private var restoring = false
   private var observer: NSObjectProtocol?
   private var generation = 0
@@ -62,15 +116,19 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
       guard let self = self else { result(false); return }
       switch call.method {
       case "attach":
+        self.attached = true
         self.attach()
       case "playing":
         self.playing = call.arguments as? Bool ?? false
+        if self.playing && self.attached { self.attach() }
         self.controller?.canStartPictureInPictureAutomaticallyFromInline = self.playing
         self.controller?.invalidatePlaybackState()
       case "enter":
-        guard let pip = self.controller, pip.isPictureInPicturePossible else { result(false); return }
-        self.starting = true
-        pip.startPictureInPicture()
+        guard self.attached, self.startReply == nil else { result(false); return }
+        self.startReply = result
+        self.startID += 1
+        self.tryStart(self.startID, attempts: 30)
+        return
       case "detach":
         self.detach()
       default: result(FlutterMethodNotImplemented); return
@@ -79,18 +137,62 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
     }
     NotificationCenter.default.addObserver(self, selector: #selector(background),
       name: UIApplication.didEnterBackgroundNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(active),
+      name: UIApplication.didBecomeActiveNotification, object: nil)
+  }
+
+  @objc private func active() {
+    if attached { attach() }
+  }
+
+  private func completeStart(_ success: Bool) {
+    let reply = startReply
+    startReply = nil
+    starting = false
+    reply?(success)
+  }
+
+  // AVKit becomes possible asynchronously after the first sample is displayed.
+  private func tryStart(_ id: Int, attempts: Int) {
+    guard id == startID, startReply != nil else { return }
+    if controller == nil { attach() }
+    if controller?.isPictureInPictureActive == true { completeStart(true); return }
+    guard attempts > 0 else {
+      completeStart(false)
+      if UIApplication.shared.applicationState == .background { background() }
+      return
+    }
+    if !starting, let pip = controller, pip.isPictureInPicturePossible {
+      starting = true
+      pip.startPictureInPicture()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+      self?.tryStart(id, attempts: attempts - 1)
+    }
   }
 
   private func attach() {
-    guard controller == nil, AVPictureInPictureController.isPictureInPictureSupported(),
-      let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-        .flatMap({ $0.windows }).first(where: { $0.isKeyWindow }) else { return }
+    if controller != nil {
+      layer.frame = layer.superlayer?.bounds ?? layer.frame
+      return
+    }
     do {
       let audio = AVAudioSession.sharedInstance()
       try audio.setCategory(.playback, mode: .moviePlayback)
       try audio.setActive(true)
     } catch { return }
+    guard AVPictureInPictureController.isPictureInPictureSupported(),
+      let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+        .flatMap({ $0.windows }).first(where: { $0.isKeyWindow }) else { return }
     layer.frame = window.bounds
+    let clock = CMClockGetHostTimeClock()
+    var timebase: CMTimebase?
+    if CMTimebaseCreateWithSourceClock(allocator: nil, sourceClock: clock, timebaseOut: &timebase) == noErr,
+       let base = timebase {
+      CMTimebaseSetTime(base, time: CMClockGetTime(clock))
+      CMTimebaseSetRate(base, rate: 1)
+      layer.controlTimebase = base
+    }
     layer.videoGravity = .resizeAspect
     window.layer.insertSublayer(layer, at: 0)
     let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
@@ -104,7 +206,13 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
       object: nil, queue: nil) { [weak self] note in
         guard let self = self, let object = note.object, self.pending.wait(timeout: .now()) == .success else { return }
         let input = object as! CVPixelBuffer
-        // The media_kit worker holds the pixel buffer lock until this observer returns.
+        // TextureSW already holds a write lock. Only lock the new GPU path for CPU reads.
+        let gpu = note.userInfo?["gpu"] as? Bool == true
+        if gpu && CVPixelBufferLockBaseAddress(input, .readOnly) != kCVReturnSuccess {
+          self.pending.signal()
+          return
+        }
+        defer { if gpu { CVPixelBufferUnlockBaseAddress(input, .readOnly) } }
         let frame = Self.copyFrame(input)
         DispatchQueue.main.async {
           defer { self.pending.signal() }
@@ -139,13 +247,18 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
     var sample: CMSampleBuffer?
     guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: output,
       formatDescription: description, sampleTiming: &timing, sampleBufferOut: &sample) == 0 else { return nil }
-    if let sample = sample, let entries = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
-      entries.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
+    if let sample = sample, let entries = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+       CFArrayGetCount(entries) > 0 {
+      let flags = unsafeBitCast(CFArrayGetValueAtIndex(entries, 0), to: CFMutableDictionary.self)
+      CFDictionarySetValue(flags, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                           Unmanaged.passUnretained(kCFBooleanTrue!).toOpaque())
     }
     return sample
   }
 
   private func detach() {
+    attached = false
+    completeStart(false)
     generation += 1
     if let observer = observer { NotificationCenter.default.removeObserver(observer) }
     observer = nil
@@ -162,7 +275,7 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
   @objc private func background() {
     let token = generation
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-      guard let self = self, token == self.generation, self.playing, !self.starting,
+      guard let self = self, token == self.generation, self.playing, !self.starting, self.startReply == nil,
         UIApplication.shared.applicationState == .background,
         self.controller?.isPictureInPictureActive != true else { return }
       self.channel.invokeMethod("play", arguments: false)
@@ -173,11 +286,14 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
     starting = true
   }
   func pictureInPictureControllerDidStartPictureInPicture(_ pip: AVPictureInPictureController) {
-    starting = false
+    guard pip === controller else { return }
+    completeStart(true)
     channel.invokeMethod("changed", arguments: true)
   }
   func pictureInPictureController(_ pip: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-    starting = false
+    guard pip === controller else { return }
+    NSLog("StagePiP start failed: %@", error.localizedDescription)
+    completeStart(false)
     channel.invokeMethod("changed", arguments: false)
     if UIApplication.shared.applicationState == .background { channel.invokeMethod("play", arguments: false) }
   }
@@ -222,6 +338,7 @@ private final class NativeHDR {
   private var timer: Any?
   private var observers: [NSObjectProtocol] = []
   private var timeout: DispatchWorkItem?
+  private var credits: Double = 0
   private var start: Int64 = 0
   private var ready = false
   private var positioned = false
@@ -245,6 +362,7 @@ private final class NativeHDR {
         result(["error": "当前设备或显示状态不支持 HDR"]); return
       }
       self.reply = result
+      self.credits = ((args["credits"] as? NSNumber)?.doubleValue ?? 0) / 1000
       self.start = (args["ms"] as? NSNumber)?.int64Value ?? 0
       self.open(url, agent: args["agent"] as? String, root: root)
     }
@@ -257,13 +375,15 @@ private final class NativeHDR {
     if #available(iOS 16.0, *), let agent = agent { options[AVURLAssetHTTPUserAgentKey] = agent }
     let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
     let av = AVPlayer(playerItem: item)
+    av.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
     player = av
     let screen = UIViewController()
     screen.modalPresentationStyle = .fullScreen
     screen.view.backgroundColor = .black
     host = screen
     let view = AVPlayerViewController()
-    view.allowsPictureInPicturePlayback = false
+    view.allowsPictureInPicturePlayback = true
+    view.canStartPictureInPictureAutomaticallyFromInline = true
     view.player = av
     screen.addChild(view)
     view.view.frame = screen.view.bounds
@@ -316,6 +436,11 @@ private final class NativeHDR {
       [weak self, weak av] time in
       guard let self = self, let av = av, self.player === av, self.ready, self.positioned,
             time.seconds.isFinite else { return }
+      if self.credits > 0, item.duration.seconds.isFinite, item.duration.seconds > self.credits,
+         time.seconds >= item.duration.seconds - self.credits, av.timeControlStatus == .playing {
+        self.finish(ended: true)
+        return
+      }
       self.channel.invokeMethod("progress", arguments: ["ms": Int64(time.seconds * 1000),
         "playing": av.timeControlStatus == .playing])
     }

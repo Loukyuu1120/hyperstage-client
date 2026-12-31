@@ -1,0 +1,61 @@
+import 'dart:math';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+enum PlayOrder {
+  sequential('顺序播放'),
+  once('单个播放'),
+  repeat('单个循环'),
+  loop('列表循环'),
+  random('随机播放');
+
+  const PlayOrder(this.label);
+  final String label;
+
+  int? next(int index, int count, {Random? rng}) {
+    if (count <= 0 || index < 0 || index >= count) return null;
+    switch (this) {
+      case sequential:
+        return index + 1 < count ? index + 1 : null;
+      case once:
+        return null;
+      case repeat:
+        return index;
+      case loop:
+        return (index + 1) % count;
+      case random:
+        return count == 1 ? 0 : (index + 1 + (rng ?? Random()).nextInt(count - 1)) % count;
+    }
+  }
+}
+
+class PlaybackOptions {
+  PlaybackOptions(this.prefs, this.account);
+  final SharedPreferences prefs;
+  final String account;
+  String scope = '';
+  String key(String field) => 'playback.$account.$field';
+  PlayOrder get order => PlayOrder.values.asNameMap()[prefs.getString(key('order'))] ?? PlayOrder.sequential;
+  set order(PlayOrder value) => prefs.setString(key('order'), value.name);
+  bool get software => prefs.getBool(key('software')) ?? false;
+  set software(bool value) => prefs.setBool(key('software'), value);
+  String get aspect => prefs.getString(key('aspect')) ?? 'original';
+  set aspect(String value) => prefs.setString(key('aspect'), value);
+  Duration mark(bool intro) => Duration(milliseconds: prefs.getInt(key('$scope.mark.$intro')) ?? 0);
+  void setMark(bool intro, Duration value) => prefs.setInt(key('$scope.mark.$intro'), value.inMilliseconds);
+  bool enabled(bool intro) => prefs.getBool(key('$scope.skip.$intro')) ?? false;
+  void toggle(bool intro) => prefs.setBool(key('$scope.skip.$intro'), !enabled(intro));
+
+  Duration start(Duration resume, [Duration? length]) {
+    final intro = mark(true);
+    if (!enabled(true) || resume >= intro || (length != null && length > Duration.zero && intro >= length)) {
+      return resume;
+    }
+    return intro;
+  }
+
+  bool atCredits(Duration position, Duration length) {
+    final tail = mark(false);
+    return enabled(false) && tail > Duration.zero && length > tail && position >= length - tail && position < length;
+  }
+}

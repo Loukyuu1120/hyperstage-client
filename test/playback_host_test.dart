@@ -1,9 +1,35 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hyperstage/ui/widgets/playback_host.dart';
 
 void main() {
+  testWidgets('等待系统画中画确认时保留播放界面，失败后仍可操作', (tester) async {
+    final key = GlobalKey<PlaybackHostState>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final reply = Completer<bool>();
+    messenger.setMockMethodCallHandler(PlaybackHostState.channel, (call) async {
+      expect(call.method, 'enter');
+      return reply.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(PlaybackHostState.channel, null));
+    await tester.pumpWidget(MaterialApp(home: PlaybackHost(key: key, child: const SizedBox())));
+    final host = key.currentState!;
+    host.open(const Scaffold(body: Text('播放中')));
+    await tester.pumpAndSettle();
+    final result = host.enterSystem(false);
+    await tester.pump();
+    expect(host.system, isFalse);
+    reply.complete(false);
+    expect(await result, isFalse);
+    await tester.pump();
+    expect(find.text('播放中'), findsOneWidget);
+    host.close();
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('小窗可拖动、浏览、恢复及返回，保持同一播放状态', (tester) async {
     final key = GlobalKey<PlaybackHostState>();
     final player = GlobalKey();

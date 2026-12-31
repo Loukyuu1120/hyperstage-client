@@ -304,10 +304,10 @@ class HyperStageClient {
     );
   }
 
-  Future<Map<String,dynamic>> isoInfo(String itemId, String sourceId) async {
+  Future<Map<String,dynamic>> isoInfo(String itemId, String sourceId, {bool keepHevc=true}) async {
     try {
       final response = await _dio.get('/HyperStage/Iso/$itemId/Info',
-        queryParameters: {'MediaSourceId':sourceId,'Hevc':1},
+        queryParameters: {'MediaSourceId':sourceId,'Hevc':keepHevc?1:0},
         options:Options(receiveTimeout:const Duration(seconds:85)));
       final info = (response.data as Map).cast<String,dynamic>();
       if(info['Ffmpeg']!=true) throw ApiError(info['Message']?.toString() ?? '放映台没有可用的 ffmpeg');
@@ -318,10 +318,10 @@ class HyperStageClient {
     }
   }
 
-  String isoUrl(String itemId,String sourceId,String session, Duration start,{int? audioId}) =>
+  String isoUrl(String itemId,String sourceId,String session, Duration start,{int? audioId,bool keepHevc=true}) =>
     Uri.parse('$baseUrl/HyperStage/Iso/$itemId/stream.mp4').replace(queryParameters:{
       'MediaSourceId':sourceId,'Start':(start.inMilliseconds/1000).toStringAsFixed(3),
-      'Hevc':'1','PlaySessionId':session,'DeviceId':deviceId,'api_key':?token,
+      'Hevc':keepHevc?'1':'0','PlaySessionId':session,'DeviceId':deviceId,'api_key':?token,
       if(audioId!=null)'AudioId':'$audioId',
     }).toString();
 

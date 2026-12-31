@@ -1,3 +1,9 @@
+import 'package:media_kit/media_kit.dart';
+
+import 'dart:convert';
+
+import 'package:hyperstage/state/disc_audio.dart';
+
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -135,5 +141,79 @@ void main() {
     server.listen((r) => r.response.close());
     final s = IsoStream(Uri.parse('http://127.0.0.1:${server.port}/'));
     await expectLater(s.open(), throwsFormatException);
+  });
+  test('原盘音轨优先中文兼容编码，保留 PID 0 并去重', () {
+    expect(
+      discAudioIds([
+        {'Id': 0, 'Language': 'eng', 'Codec': 'ac3'},
+        {'Id': '4353', 'Language': 'zho', 'Codec': 'truehd'},
+        {'Id': 4354, 'Language': 'chi', 'Codec': 'ac3'},
+        {'Id': 4354, 'Language': 'chi', 'Codec': 'ac3'},
+        {'Id': 'invalid'},
+      ]),
+      [4354, 4353, 0],
+    );
+  });
+
+  test('有画面不能代替音频输出，未选音轨或空输出需要回退', () {
+    expect(discHasAudioOutput({'video-params/w': '3840', 'aid': '1'}), isFalse);
+    expect(discHasAudioOutput({'aid': 'no', 'audio-out-params/samplerate': '48000'}), isFalse);
+    expect(discHasAudioOutput({'current-ao': 'null', 'audio-pts': '15.1'}), isFalse);
+    expect(discHasAudioOutput({'current-ao': 'audiounit', 'audio-out-params/channel-count': '2'}), isTrue);
+    expect(discHasAudioOutput({'current-ao': 'opensles', 'audio-pts': '13.2'}), isTrue);
+  });
+
+  test('ISO 探测与实际播放使用同一 HEVC 选项，换音轨保留进度', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <Uri>[];
+    server.listen((r) async {
+      requests.add(r.uri);
+      r.response.headers.contentType = ContentType.json;
+      r.response.write(
+        jsonEncode({
+          'Ffmpeg': true,
+          'VideoCodec': 'hevc',
+          'Hardware': r.uri.queryParameters['Hevc'] == '1' ? 'copy' : 'vaapi',
+        }),
+      );
+      await r.response.close();
+    });
+    final c = HyperStageClient(
+      baseUrl: 'http://127.0.0.1:${server.port}',
+      deviceId: 'device',
+      deviceName: 'test',
+      token: 'token',
+    );
+    for (final keep in [false, true]) {
+      final info = await c.isoInfo('item', 'src', keepHevc: keep);
+      expect(info['Hardware'], keep ? 'copy' : 'vaapi');
+      final uri = Uri.parse(
+        c.isoUrl('item', 'src', 'session', const Duration(seconds: 42), audioId: 4353, keepHevc: keep),
+      );
+      expect(uri.queryParameters['Hevc'], keep ? '1' : '0');
+      expect(requests.last.queryParameters['Hevc'], uri.queryParameters['Hevc']);
+      expect(uri.queryParameters['AudioId'], '4353');
+      expect(uri.queryParameters['Start'], '42.000');
+    }
+  });
+  test('双层蓝光优先主视频，不误选封面、异语或评论音轨', () {
+    const tracks = [
+      VideoTrack('1', null, null, w: 1920, h: 1080),
+      VideoTrack('2', null, null, w: 3840, h: 2160),
+      VideoTrack('3', null, null, w: 5000, h: 5000, image: true),
+    ];
+    expect(discMainVideo(tracks)?.id, '2');
+    expect(discMainVideo([tracks.first, tracks.first]), isNull);
+    const audio = [
+      AudioTrack('1', null, 'eng', codec: 'truehd'),
+      AudioTrack('2', null, 'jpn', codec: 'ac3'),
+      AudioTrack('3', 'Director commentary', 'eng', codec: 'aac'),
+      AudioTrack('4', null, 'eng', codec: 'ac3'),
+    ];
+    expect(discCoreAudio(audio, '1')?.id, '4');
+    expect(discCoreAudio(audio.take(3).toList(), '1'), isNull);
+    expect(discCoreAudio(audio, '4'), isNull);
+    expect(discCoreAudio(audio, 'no', recovery: true)?.id, '2');
   });
 }
