@@ -42,6 +42,18 @@ class BaseItem {
   bool get isPlayable =>
       const {'Movie', 'Episode', 'Video', 'MusicVideo'}.contains(type);
 
+  String get displayName => type == 'Episode' ? seriesName ?? name : name;
+  String get caption => type == 'Episode'
+      ? [subtitle.split(' · ').last, if (seriesName != null) name].where((s) => s.isNotEmpty).join(' · ')
+      : subtitle;
+
+  double get progress {
+    if (played) return 0;
+    final duration = runTimeTicks ?? 0;
+    final pct = playedPercentage;
+    return (pct != null ? pct / 100 : duration > 0 ? positionTicks / duration : 0.0).clamp(0.0, 1.0);
+  }
+
   /// 卡片上第二行的说明：剧集显示 S1E2，电影显示年份。
   String get subtitle {
     if (type == 'Episode') {
@@ -58,6 +70,9 @@ class BaseItem {
     return list.whereType<Map>().map((m) => BaseItem(m.cast<String, dynamic>())).toList();
   }
 }
+
+typedef CategoryEntry = ({String id, String name, int count});
+typedef ItemPage = ({List<BaseItem> items, int total});
 
 /// 首页一次拿全：/HyperStage/Home
 class HomeData {

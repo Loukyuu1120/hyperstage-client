@@ -24,7 +24,9 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
-	<key>LSRequiresIPhoneOS</key>
+	<key>UIBackgroundModes</key>
+    <array><string>audio</string></array>
+    <key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
@@ -75,3 +77,4 @@
 	<string>连接局域网里的放映台服务器</string>
 </dict>
 </plist>
+

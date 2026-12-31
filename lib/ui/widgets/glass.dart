@@ -1,5 +1,6 @@
 import 'dart:ui' show ImageFilter;
 
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// 毛玻璃面板：背后的内容模糊透出来。
@@ -24,8 +25,8 @@ class Glass extends StatelessWidget {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
               colors: dark
-                  ? [const Color(0x33FFFFFF), const Color(0x14FFFFFF)]
-                  : [const Color(0xCCFFFFFF), const Color(0x99FFFFFF)],
+                  ? [const Color(0xCC23232A), const Color(0xBD16161C)]
+                  : [const Color(0xE6FFFFFF), const Color(0xC2F7F7FA)],
             ),
             border: Border.all(color: dark ? const Color(0x26FFFFFF) : const Color(0x14000000), width: 0.8),
           ),
@@ -59,40 +60,51 @@ class GlassNavBar extends StatelessWidget {
       top: false,
       minimum: const EdgeInsets.only(bottom: 8),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Glass(
           radius: height / 2,
           padding: const EdgeInsets.all(5),
           child: SizedBox(
             height: height - 10,
-            child: Row(children: [
-              for (var i = 0; i < items.length; i++)
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => onTap(i),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOut,
-                      decoration: BoxDecoration(
-                        color: i == index ? scheme.primary.withValues(alpha: 0.22) : Colors.transparent,
-                        borderRadius: BorderRadius.circular((height - 10) / 2),
+            child: Row(
+              children: [
+                for (var i = 0; i < items.length; i++)
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => onTap(i),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                        decoration: BoxDecoration(
+                          color: i == index ? scheme.onSurface.withValues(alpha: 0.09) : Colors.transparent,
+                          borderRadius: BorderRadius.circular((height - 10) / 2),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              i == index ? items[i].selectedIcon : items[i].icon,
+                              size: 24,
+                              color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              items[i].label,
+                              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.25),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: i == index ? FontWeight.w600 : FontWeight.w400,
+                                color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                        Icon(i == index ? items[i].selectedIcon : items[i].icon,
-                            size: 24, color: i == index ? scheme.primary : scheme.onSurface),
-                        const SizedBox(height: 2),
-                        Text(items[i].label,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: i == index ? FontWeight.w600 : FontWeight.w400,
-                              color: i == index ? scheme.primary : scheme.onSurface,
-                            )),
-                      ]),
                     ),
                   ),
-                ),
-            ]),
+              ],
+            ),
           ),
         ),
       ),
@@ -101,4 +113,70 @@ class GlassNavBar extends StatelessWidget {
 }
 
 /// 底栏挡住的高度，列表底部要留出来。
-double navInset(BuildContext context) => MediaQuery.paddingOf(context).bottom + 24;
+double navInset(BuildContext context) => MediaQuery.viewPaddingOf(context).bottom + GlassNavBar.height + 24;
+
+class StageBar extends StatelessWidget implements PreferredSizeWidget {
+  const StageBar({super.key, this.overlay = false});
+  final bool overlay;
+  @override
+  Size get preferredSize => const Size.fromHeight(56);
+
+  @override
+  Widget build(BuildContext context) {
+    final color = overlay ? Colors.white : Theme.of(context).colorScheme.onSurface;
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: SizedBox(
+          height: 56,
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(9),
+                child: Image.asset('assets/logo.png', width: 30, height: 30),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'HyperStage',
+                  style: TextStyle(color: color, fontWeight: FontWeight.w700, fontSize: 16, letterSpacing: 0.4),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              IconButton.filledTonal(
+                tooltip: '搜索',
+                onPressed: () => context.push('/search'),
+                style: IconButton.styleFrom(
+                  backgroundColor: overlay ? Colors.black26 : color.withValues(alpha: .06),
+                  foregroundColor: color,
+                  side: BorderSide(color: color.withValues(alpha: .12)),
+                ),
+                icon: const Icon(Icons.search_rounded, size: 21),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class Panel extends StatelessWidget {
+  const Panel({super.key, required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainer,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: child,
+    );
+  }
+}

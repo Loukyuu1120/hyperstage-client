@@ -1,12 +1,13 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../api/models.dart';
 import '../state/session.dart';
 import 'widgets/common.dart';
 import 'widgets/glass.dart';
 
-/// 首页：继续观看、下一集、推荐、各库最新。
 class HomePage extends ConsumerWidget {
   const HomePage({super.key});
 
@@ -14,39 +15,387 @@ class HomePage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final home = ref.watch(homeProvider);
     final rec = ref.watch(recommendProvider);
-    final session = ref.watch(sessionProvider);
+    final name = ref.watch(sessionProvider)?.userName ?? '';
     return Scaffold(
-      appBar: AppBar(title: Text(session?.serverName ?? '放映台')),
       body: RefreshIndicator(
+        edgeOffset: MediaQuery.paddingOf(context).top,
         onRefresh: () async {
-          ref.invalidate(homeProvider);
           ref.invalidate(recommendProvider);
-          await ref.read(homeProvider.future);
+          return ref.refresh(homeProvider.future);
         },
         child: AsyncBody(
           value: home,
           onRetry: () => ref.invalidate(homeProvider),
-          builder: (h) => ListView(
-            padding: EdgeInsets.only(bottom: navInset(context)),
-            children: [
-              ItemRow(title: '继续观看', items: h.resume),
-              ItemRow(title: '下一集', items: h.nextUp),
-              ...?rec.value?.map((r) => ItemRow(title: r.name, items: r.items)),
-              for (final l in h.latest)
-                ItemRow(
-                  title: '最新 · ${l.name}',
-                  items: l.items,
-                  onMore: () => context.push('/library/${l.libraryId}?name=${Uri.encodeComponent(l.name)}'),
-                ),
-              if (h.resume.isEmpty && h.nextUp.isEmpty && h.latest.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(48),
-                  child: Center(child: Text('媒体库还是空的，先在控制台里导入媒体库')),
-                ),
-            ],
-          ),
+          builder: (h) {
+            final seen = <String>{};
+            final slides = [
+              ...h.resume,
+              ...h.nextUp,
+              ...h.latest.expand((l) => l.items),
+              ...?rec.value?.expand((r) => r.items),
+            ].where((i) => seen.add(i.id)).take(6).toList();
+            return ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: EdgeInsets.only(bottom: navInset(context)),
+              children: [
+                if (slides.isNotEmpty)
+                  _Spotlight(key: ValueKey(slides.first.id), slides: slides, home: h, name: name)
+                else
+                  const StageBar(),
+                ItemRow(title: '继续观看', items: h.resume, wide: true),
+                if (h.views.isNotEmpty) _Libraries(h.views),
+                ItemRow(title: '下一集', items: h.nextUp, wide: true),
+                ...?rec.value?.map((r) => ItemRow(title: r.name, items: r.items)),
+                for (final l in h.latest)
+                  ItemRow(
+                    title: l.name,
+                    items: l.items,
+                    onMore: () => context.push('/library/${l.libraryId}?name=${Uri.encodeComponent(l.name)}'),
+                  ),
+                if (slides.isEmpty) const EmptyPanel(Icons.video_library_outlined, '媒体库还是空的，先在控制台导入影片'),
+              ],
+            );
+          },
         ),
       ),
+    );
+  }
+}
+
+class _Spotlight extends ConsumerStatefulWidget {
+  const _Spotlight({super.key, required this.slides, required this.home, required this.name});
+  final List<BaseItem> slides;
+  final HomeData home;
+  final String name;
+  @override
+  ConsumerState<_Spotlight> createState() => _SpotlightState();
+}
+
+class _SpotlightState extends ConsumerState<_Spotlight> {
+  int _index = 0;
+  @override
+  Widget build(BuildContext context) {
+    final h = widget.home;
+    final size = MediaQuery.sizeOf(context);
+    final top = MediaQuery.paddingOf(context).top;
+    final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    final height = (size.height * .69).clamp(470.0, 680.0) + top + ((scale - 1) * 195).clamp(0.0, 450.0);
+    final c = ref.watch(clientProvider)!;
+    final hour = DateTime.now().hour;
+    final greeting = hour < 6
+        ? '夜深了'
+        : hour < 12
+        ? '早上好'
+        : hour < 18
+        ? '下午好'
+        : '晚上好';
+    final bg = Theme.of(context).scaffoldBackgroundColor;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: SizedBox(
+        height: height,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            PageView.builder(
+              itemCount: widget.slides.length,
+              onPageChanged: (i) => setState(() => _index = i),
+              itemBuilder: (_, i) {
+                final it = widget.slides[i];
+                final url = c.backdropFor(it, maxWidth: 1280) ?? c.posterFor(it, maxWidth: 900);
+                final resume = h.resume.contains(it);
+                final type = switch (it.type) {
+                  'Movie' => '电影',
+                  'Series' || 'Episode' => '剧集',
+                  _ => '视频',
+                };
+                final label = resume
+                    ? '继续观看'
+                    : h.nextUp.contains(it)
+                    ? '下一集'
+                    : '推荐观看';
+                final meta = [
+                  if (it.type == 'Episode') it.caption,
+                  if (it.year != null) '${it.year}',
+                  if ((it.runTimeTicks ?? 0) > 0) formatTicks(it.runTimeTicks!),
+                  ...it.genres.take(2),
+                ];
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    NetImage(url),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: .65),
+                            Colors.black26,
+                            Colors.black.withValues(alpha: .72),
+                            const Color(0xED111018),
+                            bg,
+                          ],
+                          stops: const [0, .33, .72, .92, 1],
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      left: 18,
+                      right: 18,
+                      bottom: 62,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$type  ·  $label',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            it.displayName,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 30,
+                              height: 1.16,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          if (meta.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: Text(
+                                meta.join('  ·  '),
+                                style: const TextStyle(color: Colors.white70, fontSize: 14),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          const SizedBox(height: 18),
+                          Row(
+                            children: [
+                              if (it.isPlayable) ...[
+                                _Action(
+                                  icon: Icons.play_arrow_rounded,
+                                  label: '播放',
+                                  primary: true,
+                                  onTap: () => playItem(context, it),
+                                ),
+                                const SizedBox(width: 10),
+                              ],
+                              _Action(
+                                icon: it.isPlayable ? Icons.info_outline_rounded : Icons.format_list_bulleted_rounded,
+                                label: it.isPlayable ? '详细信息' : '查看详情',
+                                primary: !it.isPlayable,
+                                onTap: () => openItem(context, it),
+                              ),
+                            ],
+                          ),
+                          if (it.progress > 0 && it.progress < 1)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 14),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(3),
+                                      child: LinearProgressIndicator(
+                                        value: it.progress,
+                                        minHeight: 3,
+                                        color: accentRed,
+                                        backgroundColor: Colors.white24,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Text(
+                                    '已看 ${(it.progress * 100).round()}%',
+                                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const StageBar(overlay: true),
+                  SizedBox(
+                    height: 40,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      separatorBuilder: (_, _) => const SizedBox(width: 22),
+                      itemCount: h.views.length + 1,
+                      itemBuilder: (_, i) {
+                        if (i == 0) {
+                          return const Center(
+                            child: Text(
+                              '首页',
+                              style: TextStyle(fontSize: 15, color: Colors.white, fontWeight: FontWeight.w800),
+                            ),
+                          );
+                        }
+                        final view = h.views[i - 1];
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => openItem(context, view),
+                          child: Center(
+                            child: Text(
+                              view.name,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                shadows: [Shadow(color: Colors.black54, blurRadius: 6)],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(12)),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        child: Text(
+                          '$greeting，${widget.name}   ·   ${h.views.length} 个媒体库   ·   ${h.resume.length} 部没看完',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 12),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (widget.slides.length > 1)
+              Positioned(
+                left: 18,
+                bottom: 38,
+                child: Row(
+                  children: [
+                    for (int i = 0; i < widget.slides.length; i++)
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        width: i == _index ? 25 : 9,
+                        height: 4,
+                        margin: const EdgeInsets.only(right: 5),
+                        decoration: BoxDecoration(
+                          color: i == _index ? Colors.white : Colors.white38,
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _Action extends StatelessWidget {
+  const _Action({required this.icon, required this.label, required this.primary, required this.onTap});
+  final IconData icon;
+  final String label;
+  final bool primary;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => Flexible(
+    child: FilledButton.icon(
+      style: FilledButton.styleFrom(
+        backgroundColor: primary ? Colors.white : Colors.white.withValues(alpha: .17),
+        foregroundColor: primary ? Colors.black : Colors.white,
+        minimumSize: const Size(112, 46),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      onPressed: onTap,
+      icon: Icon(icon, size: 21),
+      label: Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+    ),
+  );
+}
+
+class _Libraries extends ConsumerWidget {
+  const _Libraries(this.views);
+  final List<BaseItem> views;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final c = ref.watch(clientProvider)!;
+    final width = (MediaQuery.sizeOf(context).width * .47).clamp(150.0, 270.0);
+    return Column(
+      children: [
+        SectionTitle('我的媒体', onMore: () => context.push('/views')),
+        SizedBox(
+          height: width * 9 / 16,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            itemCount: views.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (_, i) {
+              final v = views[i];
+              return InkWell(
+                onTap: () => openItem(context, v),
+                child: SizedBox(
+                  width: width,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        NetImage(c.posterFor(v, maxWidth: 640), placeholderIcon: Icons.video_library_rounded),
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Colors.transparent, Colors.black87],
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          left: 12,
+                          bottom: 10,
+                          right: 12,
+                          child: Text(
+                            v.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }

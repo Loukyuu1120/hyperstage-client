@@ -2,11 +2,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/online.dart';
+import '../state/online.dart';
 import '../state/session.dart';
 import 'online_detail_page.dart';
-import 'widgets/common.dart';
+import 'widgets/online_image.dart';
 
-/// 漫画：一话的图片从上往下排。图片经放映台中转。
+/// 漫画：一话的图片从上往下排。
 class OnlineReaderPage extends ConsumerStatefulWidget {
   const OnlineReaderPage({super.key, required this.show, required this.index});
   final OnlineShow show;
@@ -44,10 +45,10 @@ class _OnlineReaderPageState extends ConsumerState<OnlineReaderPage> {
       _images = null;
       _error = null;
     });
-    final c = ref.read(clientProvider)!;
+    final browser = ref.read(onlineBrowserProvider);
     final s = ref.read(sessionProvider)!;
     try {
-      final imgs = await c.onlinePages(show.source.id, show.episodes[i].id);
+      final imgs = await browser.pages(show.source.id, show.episodes[i].id);
       if (seq != _seq || !mounted) return;
       setState(() => _images = imgs);
       if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -61,7 +62,6 @@ class _OnlineReaderPageState extends ConsumerState<OnlineReaderPage> {
 
   @override
   Widget build(BuildContext context) {
-    final c = ref.watch(clientProvider)!;
     final multi = show.episodes.length > 1;
     final hasNext = _index + 1 < show.episodes.length;
     return Scaffold(
@@ -92,7 +92,7 @@ class _OnlineReaderPageState extends ConsumerState<OnlineReaderPage> {
                         ),
                       );
                     }
-                    return NetImage(c.onlineImage(show.source.id, _images![i]), fit: BoxFit.fitWidth);
+                    return OnlineImage(show.source.id, _images![i], fit: BoxFit.fitWidth);
                   },
                 ),
     );

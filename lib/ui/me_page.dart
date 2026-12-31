@@ -1,8 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
+import '../state/display.dart';
+import '../state/online.dart';
 import '../state/session.dart';
+import 'widgets/common.dart';
+import 'widgets/danmu_settings.dart';
 import 'widgets/glass.dart';
 
 class MePage extends ConsumerWidget {
@@ -12,55 +17,220 @@ class MePage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(sessionProvider);
     final nsfw = ref.watch(nsfwProvider);
+
+    final fav = ref.watch(favoritesProvider).value;
+    final history = ref.watch(historyProvider).value;
+    final scheme = Theme.of(context).colorScheme;
+    final mode = ref.watch(displayModeProvider);
+    final avatar = ref.watch(_avatarProvider).value;
+    final recent = history?.items ?? const [];
     return Scaffold(
-      appBar: AppBar(title: const Text('我的')),
-      body: ListView(padding: EdgeInsets.only(bottom: navInset(context)), children: [
-        ListTile(
-          leading: const CircleAvatar(child: Icon(Icons.person)),
-          title: Text(s?.userName ?? ''),
-          subtitle: Text('${s?.serverName ?? ''}\n${s?.baseUrl ?? ''}'),
-          isThreeLine: true,
-        ),
-        const Divider(),
-        SwitchListTile(
-          title: const Text('隐藏 NSFW'),
-          subtitle: const Text('存在账号上，网页和其他客户端一起生效'),
-          value: nsfw.value ?? false,
-          onChanged: nsfw.hasValue
-              ? (v) async {
-                  try {
-                    await ref.read(clientProvider)!.setHideNsfw(v);
-                    ref.invalidate(nsfwProvider);
-                    ref.invalidate(homeProvider);
-                    ref.invalidate(recommendProvider);
-                  } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                    }
-                  }
-                }
-              : null,
-        ),
-        const Divider(),
-        ListTile(
-          leading: const Icon(Icons.logout),
-          title: const Text('退出登录'),
-          onTap: () async {
-            final ok = await showDialog<bool>(
-              context: context,
-              builder: (c) => AlertDialog(
-                title: const Text('退出登录？'),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-                  FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('退出')),
+      appBar: const StageBar(),
+      body: ListView(
+        padding: EdgeInsets.only(bottom: navInset(context)),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
+            child: Row(
+              children: [
+                ClipOval(
+                  child: SizedBox.square(dimension: 68, child: NetImage(avatar, placeholderIcon: Icons.person_rounded)),
+                ),
+                const SizedBox(width: 15),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s?.userName ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(s?.isAdmin == true ? '管理员' : '普通用户', style: TextStyle(color: scheme.onSurfaceVariant)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _Shortcut(
+                    Icons.favorite_outline_rounded,
+                    '我的收藏',
+                    fav == null ? '查看收藏' : '${fav.total} 部',
+                    () => context.go('/favorites'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _Shortcut(
+                    Icons.history_rounded,
+                    '观看历史',
+                    history == null ? '查看记录' : '${history.total} 次播放',
+                    () => context.push('/history'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (recent.isNotEmpty)
+            ItemRow(title: '最近看过', items: recent.take(10).toList(), wide: true, onMore: () => context.push('/history')),
+          const SectionTitle('播放和显示'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Panel(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.chat_bubble_outline),
+                    title: const Text('弹幕 API'),
+                    subtitle: const Text('自定义地址与自动搜索'),
+                    onTap: () => editDanmu(context),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.contrast_rounded),
+                    title: const Text('外观'),
+                    trailing: DropdownButton<ThemeMode>(
+                      value: mode,
+                      underline: const SizedBox.shrink(),
+                      items: const [
+                        DropdownMenuItem(value: ThemeMode.system, child: Text('跟随系统')),
+                        DropdownMenuItem(value: ThemeMode.light, child: Text('浅色')),
+                        DropdownMenuItem(value: ThemeMode.dark, child: Text('深色')),
+                      ],
+                      onChanged: (m) {
+                        if (m != null) ref.read(displayModeProvider.notifier).select(m);
+                      },
+                    ),
+                  ),
+                  const Divider(height: 1, indent: 16, endIndent: 16),
+                  SwitchListTile(
+                    title: const Text('在线片源优先直连'),
+                    subtitle: const Text('本机直接访问短剧 TV、SUB 影视、MangaDex 和包子漫画，搜索词也会发给站点。失败时改走放映台。短剧 TV 使用明文 HTTP。'),
+                    value: ref.watch(directBrowsingProvider),
+                    onChanged: (v) async {
+                      try {
+                        await ref.read(directBrowsingProvider.notifier).setEnabled(v);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                        }
+                      }
+                    },
+                  ),
+                  SwitchListTile(
+                    title: const Text('隐藏 NSFW'),
+                    subtitle: const Text('存在账号上，网页和其他客户端一起生效'),
+                    value: nsfw.value ?? false,
+                    onChanged: nsfw.hasValue
+                        ? (v) async {
+                            try {
+                              await ref.read(clientProvider)!.setHideNsfw(v);
+                              ref.invalidate(nsfwProvider);
+                              ref.invalidate(homeProvider);
+                              ref.invalidate(recommendProvider);
+                              ref.invalidate(categoriesProvider);
+                              ref.invalidate(historyProvider);
+                              ref.invalidate(favoritesProvider);
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                              }
+                            }
+                          }
+                        : null,
+                  ),
+
+                  ListTile(
+                    leading: const Icon(Icons.play_circle_outline),
+                    title: const Text('在线片源'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.go('/online'),
+                  ),
                 ],
               ),
-            );
-            if (ok == true) await ref.read(sessionProvider.notifier).signOut();
-          },
+            ),
+          ),
+          const SectionTitle('账号'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Panel(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.dns_outlined),
+                    title: Text(s?.serverName ?? ''),
+                    subtitle: Text(s?.baseUrl ?? ''),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.logout),
+                    title: const Text('退出登录'),
+                    onTap: () async {
+                      final ok = await showDialog<bool>(
+                        context: context,
+                        builder: (c) => AlertDialog(
+                          title: const Text('退出登录？'),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+                            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('退出')),
+                          ],
+                        ),
+                      );
+                      if (ok == true) await ref.read(sessionProvider.notifier).signOut();
+                    },
+                  ),
+                  const AboutListTile(applicationName: '放映台', applicationVersion: appVersion),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final _avatarProvider = FutureProvider.autoDispose<String?>((ref) async {
+  final c = requireClient(ref);
+  final info = await c.getJson('/Users/${c.userId}');
+  final tag = info['PrimaryImageTag'] as String?;
+  if (tag == null || tag.isEmpty) return null;
+  return Uri.parse('${c.baseUrl}/Users/${c.userId}/Images/Primary')
+      .replace(queryParameters: {'tag': tag, 'maxWidth': '200'})
+      .toString();
+});
+
+class _Shortcut extends StatelessWidget {
+  const _Shortcut(this.icon, this.title, this.value, this.onTap);
+  final IconData icon;
+  final String title, value;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Panel(
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(15),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, color: muted, size: 21),
+              const SizedBox(height: 13),
+              Text(title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 3),
+              Text(value, style: TextStyle(color: muted, fontSize: 13)),
+            ],
+          ),
         ),
-        const AboutListTile(applicationName: '放映台', applicationVersion: appVersion),
-      ]),
+      ),
     );
   }
 }

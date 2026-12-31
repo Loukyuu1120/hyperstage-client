@@ -190,7 +190,27 @@ class HyperStageClient {
 
   Future<List<BaseItem>> views() async => BaseItem.listOf(await _get('/Users/$userId/Views'));
 
-  Future<({List<BaseItem> items, int total})> items({
+  Future<({List<CategoryEntry> genres, List<CategoryEntry> tags})> categories() async {
+    final data = await getJson('/HyperStage/Categories');
+    List<CategoryEntry> entries(String key) => ((data[key] as List?) ?? const [])
+        .whereType<Map>()
+        .map((m) => (id: m['Id']?.toString() ?? '', name: m['Name'] as String? ?? '',
+            count: (m['Count'] as num?)?.toInt() ?? 0))
+        .where((e) => e.id.isNotEmpty && e.name.isNotEmpty).toList();
+    return (genres: entries('Genres'), tags: entries('Tags'));
+  }
+
+  Future<ItemPage> history({int start = 0, int limit = 60}) async {
+    final data = await getJson('/HyperStage/History', {'StartIndex': start, 'Limit': limit});
+    final rows = ((data['Items'] as List?) ?? const []).whereType<Map>();
+    final items = BaseItem.listOf(rows.map((row) => row['Item']).toList());
+    return (items: items, total: (data['TotalRecordCount'] as num?)?.toInt() ?? items.length);
+  }
+
+  Future<ItemPage> favorites({int start = 0}) => items(
+      filters: 'IsFavorite', includeTypes: 'Movie,Series,Episode,Season,BoxSet,Video,MusicVideo', start: start);
+
+  Future<ItemPage> items({
     String? parentId,
     String? includeTypes,
     bool recursive = true,
@@ -200,6 +220,8 @@ class HyperStageClient {
     String sortOrder = 'Descending',
     String? filters,
     String? searchTerm,
+    String? genreId,
+    String? tagId,
   }) async {
     final data = (await _get('/Users/$userId/Items', {
       'ParentId': ?parentId,
@@ -211,6 +233,8 @@ class HyperStageClient {
       'SortOrder': sortOrder,
       'Filters': ?filters,
       'SearchTerm': ?searchTerm,
+      'GenreIds': ?genreId,
+      'TagIds': ?tagId,
       'Fields': _fields,
       'EnableImageTypes': 'Primary,Backdrop,Thumb',
     })) as Map;
@@ -227,7 +251,7 @@ class HyperStageClient {
       BaseItem.listOf(await _get('/Shows/$seriesId/Episodes', {
         'UserId': userId,
         'SeasonId': ?seasonId,
-        'Fields': _fields,
+        'Fields': '$_fields,MediaSources,MediaStreams',
       }));
 
   Future<List<BaseItem>> similar(String id) async =>

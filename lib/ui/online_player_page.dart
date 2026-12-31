@@ -1,4 +1,10 @@
+import 'dart:io';
+
+import 'widgets/playback_host.dart';
+
 import 'dart:async';
+
+import '../api/danmu.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,8 +14,11 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../api/client.dart';
 import '../api/online.dart';
 import '../state/session.dart';
+import '../state/video_color.dart';
 import 'online_detail_page.dart';
 import 'widgets/stage_player.dart';
+import 'widgets/online_image.dart';
+import 'widgets/episode_panel.dart';
 
 /// 直连多久没出画面就改走放映台中转，和网页端一样是 10 秒。
 const directWait = Duration(seconds: 10);
@@ -28,7 +37,15 @@ class OnlinePlayerPage extends ConsumerStatefulWidget {
 
 class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   late final Player _player = Player();
-  late final VideoController _video = VideoController(_player);
+  late final VideoColor _color;
+  PlaybackHostState? _host;
+  late final VideoController _video = VideoController(
+    _player,
+    configuration: VideoControllerConfiguration(
+      enableHardwareAcceleration: !Platform.isIOS,
+      hwdec: Platform.isIOS ? 'videotoolbox-copy' : null,
+    ),
+  );
   late final HyperStageClient _client = ref.read(clientProvider)!;
   late final session = ref.read(sessionProvider)!;
   late int _index = widget.index;
@@ -50,18 +67,27 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   @override
   void initState() {
     super.initState();
+    _color = VideoColor(_player);
     PlayerScreen.enter();
+    _host = PlaybackHost.of(context);
+    _host?.attach(_player);
     _subs
-      ..add(_player.stream.duration.listen((d) {
-        if (d > Duration.zero) _markReady();
-      }))
-      ..add(_player.stream.width.listen((w) {
-        if ((w ?? 0) > 0) _markReady();
-      }))
+      ..add(
+        _player.stream.duration.listen((d) {
+          if (d > Duration.zero) _markReady();
+        }),
+      )
+      ..add(
+        _player.stream.width.listen((w) {
+          if ((w ?? 0) > 0) _markReady();
+        }),
+      )
       ..add(_player.stream.error.listen(_onError))
-      ..add(_player.stream.completed.listen((done) {
-        if (done && _ready && _index + 1 < show.episodes.length) _openEpisode(_index + 1, 0);
-      }));
+      ..add(
+        _player.stream.completed.listen((done) {
+          if (done && _ready && _index + 1 < show.episodes.length) _openEpisode(_index + 1, 0);
+        }),
+      );
     _saveTimer = Timer.periodic(const Duration(seconds: 10), (_) => _save());
     _openEpisode(_index, widget.startMs);
   }
@@ -113,11 +139,13 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
       });
     }
     // 直连时就是普通的视频网站请求；中转地址走放映台，带上我们的 UA
-    await _player.open(Media(
-      url,
-      httpHeaders: direct ? null : {'User-Agent': userAgent},
-      start: Duration(milliseconds: startMs),
-    ));
+    await _player.open(
+      Media(
+        url,
+        httpHeaders: direct ? null : {'User-Agent': userAgent},
+        start: Duration(milliseconds: startMs),
+      ),
+    );
   }
 
   /// 直连不行：记下这个片源，改走放映台中转，从刚才的位置接着放。
@@ -125,7 +153,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     final p = _play;
     if (p == null || !_direct || !mounted) return;
     noDirectSources.add(sourceId);
-    final pos = _player.state.position.inMilliseconds;
+    final pos = (_color.nativePlayback.position ?? _player.state.position).inMilliseconds;
     setState(() => _notice = '$why，改由服务器中转');
     _noticeTimer?.cancel();
     _noticeTimer = Timer(const Duration(seconds: 4), () {
@@ -135,7 +163,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   }
 
   Future<void> _save() async {
-    final pos = _player.state.position.inMilliseconds;
+    final pos = (_color.nativePlayback.position ?? _player.state.position).inMilliseconds;
     if (!_ready || show.episodes.isEmpty) return;
     final ep = show.episodes[_index];
     await OnlineHistory.remember(
@@ -156,29 +184,55 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     }
     _save();
     _player.pause();
+    _host?.detach(_player);
     PlayerScreen.leave();
+    _color.dispose();
     _player.dispose();
     _client.onlineStop();
     super.dispose();
   }
 
+  void _close() {
+    if (PlaybackMode.of(context) != null) {
+      PlaybackHost.of(context)!.close();
+    } else {
+      Navigator.of(context).maybePop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final host = PlaybackHost.of(context);
+    ref.listen(sessionProvider, (before, after) {
+      if (after == null || before?.userId != after.userId || before?.baseUrl != after.baseUrl) {
+        host?.close();
+      }
+    });
     final multi = show.episodes.length > 1;
     final title = multi ? '${show.detail.title}  ${show.episodes[_index].name}' : show.detail.title;
     return Scaffold(
       backgroundColor: Colors.black,
       body: StagePlayerView(
+        key: ValueKey(_index),
+        searchName: show.detail.title,
+        episodeNumber: multi ? episodeNumber(show.episodes[_index].name) : null,
         player: _player,
         controller: _video,
+        color: _color,
         title: title,
-        onClose: () => Navigator.of(context).maybePop(),
+        onClose: _close,
         onPrev: multi && _index > 0 ? () => _openEpisode(_index - 1, 0) : null,
         onNext: multi && _index + 1 < show.episodes.length ? () => _openEpisode(_index + 1, 0) : null,
         episodes: multi
             ? [
                 for (var i = 0; i < show.episodes.length; i++)
-                  PlayerMenuItem(show.episodes[i].name, i == _index, () => _openEpisode(i, 0)),
+                  EpisodeChoice(
+                    show.episodes[i].name,
+                    i == _index,
+                    () => _openEpisode(i, 0),
+                    OnlineImage(sourceId, show.detail.cover),
+                    details: show.detail.title,
+                  ),
               ]
             : null,
         overlay: _error != null
@@ -187,23 +241,30 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
                   margin: const EdgeInsets.all(32),
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(14)),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
-                    const SizedBox(height: 12),
-                    FilledButton.tonal(onPressed: () => _openEpisode(_index, 0), child: const Text('重试')),
-                  ]),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton.tonal(onPressed: () => _openEpisode(_index, 0), child: const Text('重试')),
+                    ],
+                  ),
                 ),
               )
             : _notice != null
-                ? Align(
-                    alignment: const Alignment(0, 0.55),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(18)),
-                      child: Text(_notice!, style: const TextStyle(color: Colors.white)),
-                    ),
-                  )
-                : null,
+            ? Align(
+                alignment: const Alignment(0, 0.55),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(18)),
+                  child: Text(_notice!, style: const TextStyle(color: Colors.white)),
+                ),
+              )
+            : null,
       ),
     );
   }

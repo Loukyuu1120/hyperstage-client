@@ -1,4 +1,19 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show compute;
+import 'package:file_picker/file_picker.dart';
+import 'package:screen_brightness/screen_brightness.dart';
+
+import 'comments.dart';
+import 'picture_panel.dart';
+import '../../state/video_color.dart';
+import 'playback_host.dart';
+import 'episode_panel.dart';
+import 'danmu_settings.dart';
+import '../../api/danmu.dart';
+
+import 'package:http/http.dart' as http;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,25 +36,33 @@ class StagePlayerView extends StatefulWidget {
     super.key,
     required this.player,
     required this.controller,
+    required this.color,
     required this.title,
     required this.onClose,
     this.onPrev,
+    this.searchName,
+    this.episodeNumber,
+    this.seasonNumber,
     this.onNext,
     this.episodes,
     this.moreItems,
     this.moreTitle = '版本',
     this.overlay,
+    this.external = const [],
   });
 
   final Player player;
   final VideoController controller;
+  final VideoColor color;
   final String title;
+  final String? searchName;
+  final int? episodeNumber, seasonNumber;
   final VoidCallback onClose;
   final VoidCallback? onPrev;
   final VoidCallback? onNext;
 
   /// 选集列表；为空时不显示选集按钮。
-  final List<PlayerMenuItem>? episodes;
+  final List<EpisodeChoice>? episodes;
 
   /// 「更多」里的选项，比如换版本。
   final List<PlayerMenuItem>? moreItems;
@@ -47,6 +70,7 @@ class StagePlayerView extends StatefulWidget {
 
   /// 盖在画面上的提示（加载失败、改走中转之类）。
   final Widget? overlay;
+  final List<SubtitleTrack> external;
 
   @override
   State<StagePlayerView> createState() => _StagePlayerViewState();
@@ -54,6 +78,7 @@ class StagePlayerView extends StatefulWidget {
 
 class _StagePlayerViewState extends State<StagePlayerView> {
   bool _shown = true;
+  bool _choosing = false;
   bool _locked = false;
   bool _landscape = true;
   Timer? _hide;
@@ -63,11 +88,251 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   final _subs = <StreamSubscription<dynamic>>[];
 
   Player get p => widget.player;
+  List<Comment> _comments = [];
+  bool _showComments = false;
+  double _brightness = .5;
+  bool _left = false;
+  String? _hud;
+  int _origin = 0;
+  double _distance = 0;
+  final _screen = ScreenBrightness.instance;
+
+  http.Client? _request;
+  int _generation = 0;
+  String _status = '';
+  String get _name => (widget.searchName ?? widget.title).trim();
+
+  int _cancel() {
+    _request?.close();
+    _request = null;
+    return ++_generation;
+  }
+
+  Future<void> _configure({bool search = false}) async {
+    _cancel();
+    final config = await editDanmu(context);
+    if (!mounted || config == null) return;
+    _status = '';
+    if (config.url.isEmpty) return;
+    if (search || config.auto) await _lookup(manual: search);
+  }
+
+  Future<void> _lookup({bool manual = false, bool retry = false}) async {
+    final version = _cancel();
+    final config = await DanmuConfig.read();
+    if (!mounted || version != _generation) return;
+    if (config.url.isEmpty) {
+      if (manual || retry) await _configure(search: true);
+      return;
+    }
+    if (!manual && !retry && !config.auto) return;
+    final query = manual ? await searchTitle(context, _name) : _name;
+    if (!mounted || version != _generation || query == null || query.isEmpty) return;
+    _status = '正在搜索…';
+    if (manual || retry) _message('正在搜索弹幕…');
+    final client = _request = http.Client();
+    try {
+      final api = DanmuApi(config, client);
+      if (!manual && config.service != DanmuService.standard) {
+        MatchEpisode? selected;
+        try {
+          selected = await api.match(query, widget.episodeNumber, widget.seasonNumber);
+        } on http.ClientException catch (e) {
+          if (!['HTTP 404', 'HTTP 405'].contains(e.message)) rethrow;
+        } on FormatException {
+          // 部分旧服务只支持分集搜索。
+        }
+        if (!mounted || version != _generation) return;
+        if (selected != null) {
+          await _loadEpisode(config, selected);
+          return;
+        }
+      }
+      final results = await api.search(query);
+      if (!mounted || version != _generation) return;
+      final match = chooseEpisode(results, query, widget.episodeNumber, widget.seasonNumber);
+      if (!manual && match != null) {
+        await _loadEpisode(config, match);
+        return;
+      }
+      _status = results.isEmpty ? '没有搜索结果' : '请选择作品和集数';
+      if (results.isEmpty) {
+        if (manual || retry) _message('未找到弹幕，请尝试其他片名');
+        return;
+      }
+      if (!manual && !retry) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      final groups = <String, List<MatchEpisode>>{};
+      for (final r in results) {
+        (groups[r.title] ??= []).add(r);
+      }
+      void episodes(List<MatchEpisode> list) {
+        if (!mounted || version != _generation) return;
+        if (list.length == 1) {
+          _loadEpisode(config, list.first);
+          return;
+        }
+        _sheet('选择集数 · ${list.first.title}', [
+          for (final r in list)
+            PlayerMenuItem(r.episode.isEmpty ? 'ID ${r.id}' : r.episode, r == match, () {
+              if (mounted && version == _generation) _loadEpisode(config, r);
+            }),
+        ]);
+      }
+
+      await _sheet('选择作品 · $query', [
+        for (final g in groups.entries)
+          PlayerMenuItem(
+            '${g.key} · ${g.value.length == 1 ? g.value.first.episode : "${g.value.length} 集"}',
+            false,
+            () => episodes(g.value),
+          ),
+      ]);
+    } catch (_) {
+      if (!mounted || version != _generation) return;
+      _status = '搜索失败，请检查 API';
+      if (manual || retry) _message(_status);
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> _loadEpisode(DanmuConfig config, MatchEpisode ep) async {
+    final version = _cancel();
+    final client = _request = http.Client();
+    _status = '正在加载…';
+    try {
+      final body = await DanmuApi(config, client).fetch(ep.id);
+      if (!mounted || version != _generation) return;
+      final list = await compute(decodeDanmu, body);
+      if (!mounted || version != _generation) return;
+      if (list.isEmpty) {
+        _status = '该集暂无弹幕';
+        _message(_status);
+        return;
+      }
+      setState(() {
+        _comments = list;
+        _showComments = true;
+        _status = '${ep.title} ${ep.episode}';
+      });
+      _message('已加载 ${list.length} 条弹幕 · $_status');
+    } catch (_) {
+      if (!mounted || version != _generation) return;
+      _status = '加载失败，请检查 API';
+      _message(_status);
+    } finally {
+      client.close();
+    }
+  }
+
+  void _commentsMenu() {
+    _sheet(_status.isEmpty ? '弹幕' : '弹幕 · $_status', [
+      PlayerMenuItem('自动匹配当前影片', false, () => _lookup(retry: true)),
+      PlayerMenuItem('手动搜索并选集', false, () => _lookup(manual: true)),
+      PlayerMenuItem('弹幕 API 设置', false, () => _configure()),
+      if (_comments.isNotEmpty)
+        PlayerMenuItem(
+          _showComments ? '关闭弹幕' : '开启弹幕（${_comments.length} 条）',
+          _showComments,
+          () => setState(() => _showComments = !_showComments),
+        ),
+      PlayerMenuItem('导入弹幕文件 · XML', false, () => _import(true)),
+    ]);
+  }
+
+  void _message(String text) {
+    if (mounted && (PlaybackHost.of(context)?.mini == true || PlaybackHost.of(context)?.system == true)) return;
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _import(bool comments) async {
+    try {
+      final files = await FilePicker.pickFiles();
+      if (!mounted || files.isEmpty) return;
+      final file = files.first;
+      final path = file.path!;
+      if (comments) {
+        _cancel();
+        _status = "";
+        final source = File(path);
+        if (await source.length() > 16 * 1024 * 1024) {
+          _message('请选择 16 MB 以内的弹幕文件');
+          return;
+        }
+        final result = await compute(parseComments, await source.readAsString());
+        if (!mounted) return;
+        if (result.isEmpty) {
+          _message('未找到有效弹幕');
+          return;
+        }
+        setState(() {
+          _comments = result;
+          _showComments = true;
+        });
+        _message('已加载 ${result.length} 条弹幕');
+      } else {
+        if (!RegExp(r'\.(srt|ass|ssa|vtt)$', caseSensitive: false).hasMatch(file.name)) {
+          _message('请选择 SRT、ASS、SSA 或 VTT 字幕');
+          return;
+        }
+        await p.setSubtitleTrack(SubtitleTrack.uri(Uri.file(path).toString(), title: file.name));
+      }
+    } catch (_) {
+      _message(comments ? '无法读取弹幕，请选择 UTF-8 的 B 站 XML 文件' : '字幕加载失败');
+    }
+  }
+
+  void _horizontal(DragUpdateDetails d) {
+    final total = p.state.duration.inMilliseconds;
+    if (total <= 0) return;
+    _distance += d.delta.dx;
+    final delta = (_distance / context.size!.width * total.clamp(0, 120000)).round();
+    final target = (_origin + delta).clamp(0, total);
+    setState(() {
+      _dragging = Duration(milliseconds: target);
+      _hud = '${_fmt(_dragging!)}   ${target >= _origin ? "+" : ""}${((target - _origin) / 1000).round()} 秒';
+    });
+  }
+
+  double _level = 0;
+  void _vertical(DragUpdateDetails d) {
+    _level = (_level - d.delta.dy / context.size!.height * 1.4).clamp(_left ? 0.01 : 0.0, 1.0);
+    if (_left) {
+      _brightness = _level;
+      _screen.setApplicationScreenBrightness(_level).catchError((_) {
+        if (mounted && _hud != null) setState(() => _hud = '亮度调节不可用');
+      });
+    } else {
+      p.setVolume(_level * 100);
+    }
+    setState(() => _hud = '${_left ? "亮度" : "音量"}   ${(_level * 100).round()}%');
+  }
+
+  void _finish() {
+    setState(() {
+      _hud = null;
+      _dragging = null;
+    });
+    _bumpHide();
+  }
 
   @override
   void initState() {
     super.initState();
-    _subs.add(p.stream.playing.listen((_) => mounted ? setState(() {}) : null));
+    if (_name.isNotEmpty) _lookup();
+    _screen.application.then((v) => _brightness = v).catchError((_) => .5);
+    _subs.add(
+      p.stream.playing.listen((playing) {
+        if (mounted) {
+          setState(() {});
+          if (playing) _bumpHide();
+        }
+      }),
+    );
     _subs.add(p.stream.buffering.listen((_) => mounted ? setState(() {}) : null));
     _subs.add(p.stream.rate.listen((_) => mounted ? setState(() {}) : null));
     _infoTimer = Timer.periodic(const Duration(seconds: 2), (_) => _readInfo());
@@ -78,9 +343,11 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   void dispose() {
     _hide?.cancel();
     _infoTimer?.cancel();
+    _screen.resetApplicationScreenBrightness().catchError((_) {});
     for (final s in _subs) {
       s.cancel();
     }
+    _cancel();
     super.dispose();
   }
 
@@ -103,6 +370,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     final fps = double.tryParse(r[3]);
     final kbps = (double.tryParse(r[4]) ?? 0) / 1000;
     final parts = [
+      if (widget.color.signal.label.isNotEmpty) widget.color.signal.label,
       if (codec.isNotEmpty) hw,
       if (codec.isNotEmpty) codec,
       if (h > 0) '${h}P',
@@ -127,9 +395,11 @@ class _StagePlayerViewState extends State<StagePlayerView> {
 
   void _rotate() {
     _landscape = !_landscape;
-    SystemChrome.setPreferredOrientations(_landscape
-        ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
-        : const [DeviceOrientation.portraitUp]);
+    SystemChrome.setPreferredOrientations(
+      _landscape
+          ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
+          : const [DeviceOrientation.portraitUp],
+    );
     setState(() {});
   }
 
@@ -143,25 +413,32 @@ class _StagePlayerViewState extends State<StagePlayerView> {
       builder: (c) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(maxHeight: MediaQuery.of(c).size.height * 0.8),
-          child: ListView(shrinkWrap: true, padding: const EdgeInsets.symmetric(vertical: 8), children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-              child: Text(title, style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
-            ),
-            for (final it in items)
-              ListTile(
-                title: Text(it.label, style: TextStyle(color: it.selected ? const Color(0xFF9D8BFF) : Colors.white)),
-                trailing: it.selected ? const Icon(Icons.check, color: Color(0xFF9D8BFF)) : null,
-                onTap: () {
-                  Navigator.pop(c);
-                  it.onTap();
-                },
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                child: Text(
+                  title,
+                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
+                ),
               ),
-          ]),
+              for (final it in items)
+                ListTile(
+                  title: Text(it.label, style: TextStyle(color: it.selected ? const Color(0xFF9D8BFF) : Colors.white)),
+                  trailing: it.selected ? const Icon(Icons.check, color: Color(0xFF9D8BFF)) : null,
+                  onTap: () {
+                    Navigator.pop(c);
+                    it.onTap();
+                  },
+                ),
+            ],
+          ),
         ),
       ),
     );
-    _bumpHide();
+    if (mounted) _bumpHide();
   }
 
   String _trackLabel(String? title, String? lang, String? codec, int i) {
@@ -173,9 +450,13 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     final list = p.state.tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').toList();
     final cur = p.state.track.audio.id;
     _sheet('音轨', [
+      PlayerMenuItem('自动选择', cur == 'auto', () => p.setAudioTrack(AudioTrack.auto())),
       for (var i = 0; i < list.length; i++)
-        PlayerMenuItem(_trackLabel(list[i].title, list[i].language, list[i].codec, i), list[i].id == cur,
-            () => p.setAudioTrack(list[i])),
+        PlayerMenuItem(
+          _trackLabel(list[i].title, list[i].language, list[i].codec, i),
+          list[i].id == cur,
+          () => p.setAudioTrack(list[i]),
+        ),
     ]);
   }
 
@@ -183,18 +464,50 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     final list = p.state.tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').toList();
     final cur = p.state.track.subtitle.id;
     _sheet('字幕', [
+      PlayerMenuItem('载入本地字幕 · SRT / ASS / VTT', false, () => _import(false)),
+      for (final sub in widget.external)
+        PlayerMenuItem(
+          '外挂 · ${sub.title ?? sub.language ?? "字幕"}',
+          cur == sub.id,
+          () => p.setSubtitleTrack(sub).catchError((_) {
+            _message('外挂字幕加载失败');
+          }),
+        ),
       PlayerMenuItem('关闭字幕', cur == 'no', () => p.setSubtitleTrack(SubtitleTrack.no())),
       for (var i = 0; i < list.length; i++)
-        PlayerMenuItem(_trackLabel(list[i].title, list[i].language, list[i].codec, i), list[i].id == cur,
-            () => p.setSubtitleTrack(list[i])),
+        PlayerMenuItem(
+          _trackLabel(list[i].title, list[i].language, list[i].codec, i),
+          list[i].id == cur,
+          () => p.setSubtitleTrack(list[i]),
+        ),
     ]);
+  }
+
+  PictureSettings _picture = defaultPicture;
+
+  Future<void> _adjustPicture() async {
+    _hide?.cancel();
+    setState(() => _shown = false);
+    final native = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      barrierColor: Colors.transparent,
+      backgroundColor: const Color(0xED17171E),
+      constraints: const BoxConstraints(maxWidth: 480),
+      builder: (_) => PicturePanel(_picture, (value) {
+        if (mounted) setState(() => _picture = value);
+      }, color: widget.color),
+    );
+    if (native == true && mounted) {
+      final signal = widget.color.signal;
+      final error = await widget.color.nativePlayback.open(p, signal.profile, signal.transfer, onNext: widget.onNext);
+      if (mounted && error != null) _message(error);
+    }
   }
 
   void _speed() {
     const rates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
-    _sheet('倍速', [
-      for (final r in rates) PlayerMenuItem('${r}x', (p.state.rate - r).abs() < 0.01, () => p.setRate(r)),
-    ]);
+    _sheet('倍速', [for (final r in rates) PlayerMenuItem('${r}x', (p.state.rate - r).abs() < 0.01, () => p.setRate(r))]);
   }
 
   static String _fmt(Duration d) {
@@ -204,176 +517,350 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   }
 
   Widget _icon(IconData icon, VoidCallback? onTap, {String? tip, double size = 26}) => IconButton(
-        tooltip: tip,
-        onPressed: onTap == null
-            ? null
-            : () {
-                onTap();
-                _bumpHide();
-              },
-        icon: Icon(icon, size: size),
-        color: Colors.white,
-        disabledColor: Colors.white24,
-      );
+    tooltip: tip,
+    onPressed: onTap == null
+        ? null
+        : () {
+            _bumpHide();
+            onTap();
+          },
+    icon: Icon(icon, size: size),
+    color: Colors.white,
+    disabledColor: Colors.white24,
+  );
 
   @override
   Widget build(BuildContext context) {
     final playing = p.state.playing;
-    return Stack(fit: StackFit.expand, children: [
-      Video(
-        controller: widget.controller,
-        controls: NoVideoControls,
-        subtitleViewConfiguration: const SubtitleViewConfiguration(
-          style: TextStyle(
-            fontSize: 22,
-            color: Colors.white,
-            shadows: [Shadow(blurRadius: 4, color: Colors.black)],
+    final mode = PlaybackMode.of(context);
+    final mini = mode?.mini ?? false;
+    final system = mode?.system ?? false;
+    final host = PlaybackHost.of(context);
+    final compact = mini || system || MediaQuery.sizeOf(context).height < 215;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ClipRect(
+          child: Transform.scale(
+            scale: compact ? 1 : _picture.zoom,
+            child: Video(
+              controller: widget.controller,
+              controls: NoVideoControls,
+              fit: compact ? BoxFit.contain : _picture.mode.fit,
+              filterQuality: FilterQuality.medium,
+              pauseUponEnteringBackgroundMode: !Platform.isIOS || mode == null,
+              subtitleViewConfiguration: const SubtitleViewConfiguration(visible: false),
+            ),
           ),
         ),
-      ),
-      // 点一下显示或隐藏控件，双击暂停
-      GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _toggle,
-        onDoubleTap: _locked ? null : () => p.playOrPause(),
-      ),
-      if (p.state.buffering)
-        const Center(child: CircularProgressIndicator(color: Colors.white70)),
-      ?widget.overlay,
-      IgnorePointer(
-        ignoring: !_shown,
-        child: AnimatedOpacity(
-          opacity: _shown ? 1 : 0,
-          duration: const Duration(milliseconds: 200),
-          child: _locked ? _lockedLayer() : _controls(playing),
+        if (!compact && _shown && !_locked)
+          const IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0xAA000000), Colors.transparent, Colors.transparent, Color(0xDC000000)],
+                  stops: [0, .25, .48, 1],
+                ),
+              ),
+            ),
+          ),
+        if (!compact && _showComments) CommentLayer(p, _comments),
+        IgnorePointer(
+          child: AnimatedPadding(
+            duration: const Duration(milliseconds: 180),
+            padding: EdgeInsets.fromLTRB(
+              compact ? 4 : 16,
+              0,
+              compact ? 4 : 16,
+              compact ? 5 : MediaQuery.paddingOf(context).bottom + (_shown && !_locked ? 110 : 20),
+            ),
+            child: SubtitleView(
+              controller: widget.controller,
+              configuration: SubtitleViewConfiguration(
+                padding: EdgeInsets.zero,
+                textScaler: TextScaler.noScaling,
+                style: TextStyle(
+                  fontSize: compact ? 12 : (MediaQuery.sizeOf(context).shortestSide * .052).clamp(17.0, 28.0),
+                  height: 1.25,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                  shadows: const [
+                    Shadow(blurRadius: 3, color: Colors.black),
+                    Shadow(offset: Offset(0, 1), blurRadius: 2, color: Colors.black),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
-      ),
-    ]);
+        if (compact) ...[
+          if (p.state.buffering)
+            const Center(child: SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))),
+          if (mini && host != null)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _toggle,
+              onDoubleTap: () {
+                _landscape = true;
+                host.expand();
+              },
+              child: AnimatedOpacity(
+                opacity: _shown || !playing ? 1 : 0,
+                duration: const Duration(milliseconds: 150),
+                child: IgnorePointer(
+                  ignoring: !_shown && playing,
+                  child: ColoredBox(
+                    color: Colors.black38,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _icon(Icons.fullscreen, () {
+                          _landscape = true;
+                          host.expand();
+                        }, tip: '恢复全屏'),
+                        _icon(
+                          playing ? Icons.pause : Icons.play_arrow,
+                          p.playOrPause,
+                          tip: playing ? '暂停' : '播放',
+                          size: 32,
+                        ),
+                        _icon(Icons.close, widget.onClose, tip: '关闭'),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ] else ...[
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _toggle,
+            onHorizontalDragStart: _locked
+                ? null
+                : (_) {
+                    _hide?.cancel();
+                    _origin = p.state.position.inMilliseconds;
+                    _distance = 0;
+                  },
+            onHorizontalDragUpdate: _locked ? null : _horizontal,
+            onHorizontalDragEnd: _locked
+                ? null
+                : (_) {
+                    if (_dragging != null) p.seek(_dragging!);
+                    _finish();
+                  },
+            onHorizontalDragCancel: _locked
+                ? null
+                : () {
+                    if (_dragging != null) _finish();
+                  },
+            onVerticalDragStart: _locked
+                ? null
+                : (d) {
+                    _hide?.cancel();
+                    _left = d.localPosition.dx < context.size!.width / 2;
+                    _level = _left ? _brightness : p.state.volume / 100;
+                  },
+            onVerticalDragUpdate: _locked ? null : _vertical,
+            onVerticalDragEnd: _locked ? null : (_) => _finish(),
+            onVerticalDragCancel: _locked
+                ? null
+                : () {
+                    if (_dragging == null && _hud != null) _finish();
+                  },
+            onDoubleTap: _locked ? null : () => p.playOrPause(),
+          ),
+          if (p.state.buffering) const Center(child: CircularProgressIndicator(color: Colors.white70)),
+          ?widget.overlay,
+          if (_hud != null)
+            IgnorePointer(
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                  decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(16)),
+                  child: Text(
+                    _hud!,
+                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            ),
+          IgnorePointer(
+            ignoring: !_shown,
+            child: AnimatedOpacity(
+              opacity: _shown ? 1 : 0,
+              duration: const Duration(milliseconds: 200),
+              child: _locked ? _lockedLayer() : _controls(playing),
+            ),
+          ),
+          if (_choosing && widget.episodes != null)
+            EpisodePanel(widget.episodes!, () => setState(() => _choosing = false)),
+        ],
+      ],
+    );
   }
 
   Widget _lockedLayer() => SafeArea(
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 16),
-            child: _icon(Icons.lock, () => setState(() => _locked = false), tip: '解锁'),
-          ),
-        ),
-      );
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 16),
+        child: _icon(Icons.lock, () => setState(() => _locked = false), tip: '解锁'),
+      ),
+    ),
+  );
 
   Widget _controls(bool playing) {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0x99000000), Color(0x00000000), Color(0x00000000), Color(0xB3000000)],
-          stops: [0, 0.25, 0.55, 1],
-        ),
-      ),
+    return SizedBox.expand(
       child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Column(children: [
-            // 顶栏
-            Row(children: [
-              _icon(Icons.close, widget.onClose, tip: '关闭'),
-              _icon(Icons.screen_rotation, _rotate, tip: '转屏'),
-              Expanded(
-                child: Text(widget.title,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 15)),
-              ),
-              _icon(Icons.speed, _speed, tip: '倍速'),
-            ]),
-            const Spacer(),
-            // 信息行和右侧按钮
-            Row(children: [
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(_info,
-                    maxLines: 1, style: const TextStyle(color: Colors.white70, fontSize: 13, letterSpacing: .5)),
-              ),
-              _icon(Icons.graphic_eq, _audio, tip: '音轨'),
-              _icon(Icons.subtitles_outlined, _subtitle, tip: '字幕'),
-              if (widget.moreItems != null && widget.moreItems!.length > 1)
-                _icon(Icons.more_horiz, () => _sheet(widget.moreTitle, widget.moreItems!), tip: '更多'),
-            ]),
-            // 进度条
-            StreamBuilder<Duration>(
-              stream: p.stream.position,
-              builder: (_, _) {
-                final dur = p.state.duration;
-                final pos = _dragging ?? p.state.position;
-                final max = dur.inMilliseconds.toDouble();
-                return Row(children: [
-                  SizedBox(
-                    width: 64,
-                    child: Text(_fmt(pos), textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                  ),
+          child: Column(
+            children: [
+              // 顶栏
+              Row(
+                children: [
+                  _icon(Icons.close, widget.onClose, tip: '关闭'),
+                  _icon(Icons.screen_rotation, _rotate, tip: '转屏'),
                   Expanded(
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 3,
-                        activeTrackColor: Colors.white,
-                        inactiveTrackColor: Colors.white24,
-                        thumbColor: Colors.white,
-                        overlayShape: SliderComponentShape.noOverlay,
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                      ),
-                      child: Slider(
-                        value: max <= 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
-                        max: max <= 0 ? 1 : max,
-                        onChangeStart: (_) => _hide?.cancel(),
-                        onChanged: max <= 0 ? null : (v) => setState(() => _dragging = Duration(milliseconds: v.round())),
-                        onChangeEnd: (v) {
-                          p.seek(Duration(milliseconds: v.round()));
-                          setState(() => _dragging = null);
-                          _bumpHide();
-                        },
-                      ),
+                    child: Text(
+                      widget.title,
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 15),
                     ),
                   ),
-                  SizedBox(
-                    width: 64,
-                    child: Text(_fmt(dur), textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 13)),
+                  if (PlaybackMode.of(context) != null) ...[
+                    _icon(Icons.picture_in_picture_alt, () {
+                      ScaffoldMessenger.of(context).clearSnackBars();
+                      PlaybackHost.of(context)!.minimize();
+                    }, tip: '应用内小窗'),
+                    if (Platform.isAndroid || Platform.isIOS)
+                      _icon(Icons.open_in_new, () async {
+                        final portrait = (p.state.height ?? 0) > (p.state.width ?? 0);
+                        final ok = await PlaybackHost.of(context)!.enterSystem(portrait);
+                        if (!ok && mounted) _message('系统画中画不可用，请检查手机的画中画权限');
+                      }, tip: '系统画中画'),
+                  ],
+                  TextButton(
+                    onPressed: _speed,
+                    child: Text(
+                      '${p.state.rate}×',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
                   ),
-                ]);
-              },
-            ),
-            // 底栏
-            Row(children: [
-              _icon(Icons.lock_open, () => setState(() => _locked = true), tip: '锁定'),
+                ],
+              ),
               const Spacer(),
-              _icon(Icons.skip_previous, widget.onPrev, tip: '上一集', size: 34),
-              const SizedBox(width: 12),
-              _icon(playing ? Icons.pause : Icons.play_arrow, () => p.playOrPause(), tip: playing ? '暂停' : '播放', size: 42),
-              const SizedBox(width: 12),
-              _icon(Icons.skip_next, widget.onNext, tip: '下一集', size: 34),
-              const Spacer(),
-              if (widget.episodes != null && widget.episodes!.length > 1)
-                _icon(Icons.format_list_bulleted, () => _sheet('选集', widget.episodes!), tip: '选集')
-              else
-                const SizedBox(width: 48),
-            ]),
-          ]),
+              // 信息行和右侧按钮
+              Row(
+                children: [
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _info,
+                      maxLines: 1,
+                      style: const TextStyle(color: Colors.white70, fontSize: 13, letterSpacing: .5),
+                    ),
+                  ),
+                  _icon(Icons.aspect_ratio, _adjustPicture, tip: '画面'),
+                  _icon(_showComments ? Icons.chat_bubble : Icons.chat_bubble_outline, _commentsMenu, tip: '弹幕'),
+                  _icon(Icons.graphic_eq, _audio, tip: '音轨'),
+                  _icon(Icons.subtitles_outlined, _subtitle, tip: '字幕'),
+                  if (widget.moreItems != null && widget.moreItems!.length > 1)
+                    _icon(Icons.more_horiz, () => _sheet(widget.moreTitle, widget.moreItems!), tip: '更多'),
+                ],
+              ),
+              // 进度条
+              StreamBuilder<Duration>(
+                stream: p.stream.position,
+                builder: (_, _) {
+                  final dur = p.state.duration;
+                  final pos = _dragging ?? p.state.position;
+                  final max = dur.inMilliseconds.toDouble();
+                  return Row(
+                    children: [
+                      SizedBox(
+                        width: 64,
+                        child: Text(
+                          _fmt(pos),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white, fontSize: 13),
+                        ),
+                      ),
+                      Expanded(
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 3,
+                            activeTrackColor: const Color(0xFFB4A6FF),
+                            inactiveTrackColor: Colors.white24,
+                            thumbColor: Colors.white,
+                            overlayShape: SliderComponentShape.noOverlay,
+                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                          ),
+                          child: Slider(
+                            value: max <= 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
+                            max: max <= 0 ? 1 : max,
+                            onChangeStart: (_) => _hide?.cancel(),
+                            onChanged: max <= 0
+                                ? null
+                                : (v) => setState(() => _dragging = Duration(milliseconds: v.round())),
+                            onChangeEnd: (v) {
+                              p.seek(Duration(milliseconds: v.round()));
+                              setState(() => _dragging = null);
+                              _bumpHide();
+                            },
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 64,
+                        child: Text(
+                          _fmt(dur),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.white, fontSize: 13),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+              // 底栏
+              Row(
+                children: [
+                  _icon(Icons.lock_open, () => setState(() => _locked = true), tip: '锁定'),
+                  const Spacer(),
+                  _icon(Icons.skip_previous, widget.onPrev, tip: '上一集', size: 34),
+                  const SizedBox(width: 4),
+                  _icon(
+                    playing ? Icons.pause : Icons.play_arrow,
+                    () => p.playOrPause(),
+                    tip: playing ? '暂停' : '播放',
+                    size: 42,
+                  ),
+                  const SizedBox(width: 4),
+                  _icon(Icons.skip_next, widget.onNext, tip: '下一集', size: 34),
+                  const Spacer(),
+                  if (widget.episodes != null && widget.episodes!.length > 1)
+                    _icon(
+                      Icons.format_list_bulleted,
+                      () => setState(() {
+                        _shown = false;
+                        _choosing = true;
+                      }),
+                      tip: '选集',
+                    )
+                  else
+                    const SizedBox(width: 48),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
-  }
-}
-
-/// 进出播放页时的屏幕设置：进来横屏全屏，退出恢复竖屏。
-class PlayerScreen {
-  static void enter() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    SystemChrome.setPreferredOrientations(const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
-  }
-
-  static void leave() {
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
   }
 }
