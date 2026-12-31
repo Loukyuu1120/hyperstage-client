@@ -6,29 +6,69 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/models.dart';
 import '../../state/session.dart';
 
-/// 带鉴权头的网络图片，没图时显示占位。
-class NetImage extends ConsumerWidget {
-  const NetImage(this.url, {super.key, this.fit = BoxFit.cover, this.placeholderIcon = Icons.movie_outlined});
+/// 带鉴权头的网络图片。打不开时自动重试一次，还不行就显示片名（和网页端一样）。
+class NetImage extends ConsumerStatefulWidget {
+  const NetImage(this.url,
+      {super.key, this.fit = BoxFit.cover, this.placeholderIcon = Icons.movie_outlined, this.fallbackTitle});
   final String? url;
   final BoxFit fit;
   final IconData placeholderIcon;
+  final String? fallbackTitle;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final scheme = Theme.of(context).colorScheme;
-    final placeholder = Container(
-      color: scheme.surfaceContainerHighest,
+  ConsumerState<NetImage> createState() => _NetImageState();
+}
+
+class _NetImageState extends ConsumerState<NetImage> {
+  int _attempt = 0;
+
+  Widget _placeholder(BuildContext context, {bool failed = false}) {
+    final t = widget.fallbackTitle;
+    final hue = ((t ?? widget.url ?? '').hashCode % 360).abs().toDouble();
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            HSLColor.fromAHSL(1, hue, 0.35, 0.22).toColor(),
+            HSLColor.fromAHSL(1, (hue + 40) % 360, 0.35, 0.12).toColor(),
+          ],
+        ),
+      ),
       alignment: Alignment.center,
-      child: Icon(placeholderIcon, color: scheme.onSurfaceVariant),
+      padding: const EdgeInsets.all(10),
+      child: failed && t != null && t.isNotEmpty
+          ? Text(t,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.3))
+          : Icon(widget.placeholderIcon, color: Colors.white24),
     );
-    if (url == null) return placeholder;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.url == null) return _placeholder(context, failed: true);
     final headers = ref.watch(clientProvider)?.mediaHeaders;
     return CachedNetworkImage(
-      imageUrl: url!,
+      key: ValueKey('${widget.url}#$_attempt'),
+      imageUrl: widget.url!,
+      cacheKey: _attempt == 0 ? null : '${widget.url}#$_attempt',
       httpHeaders: headers,
-      fit: fit,
-      placeholder: (_, _) => placeholder,
-      errorWidget: (_, _, _) => placeholder,
+      fit: widget.fit,
+      fadeInDuration: const Duration(milliseconds: 180),
+      placeholder: (c, _) => _placeholder(c),
+      errorWidget: (c, _, _) {
+        if (_attempt == 0) {
+          Future.delayed(const Duration(milliseconds: 1500), () {
+            if (mounted) setState(() => _attempt = 1);
+          });
+          return _placeholder(c);
+        }
+        return _placeholder(c, failed: true);
+      },
     );
   }
 }
@@ -55,9 +95,9 @@ class PosterCard extends ConsumerWidget {
             AspectRatio(
               aspectRatio: 2 / 3,
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(12),
                 child: Stack(fit: StackFit.expand, children: [
-                  NetImage(c?.posterFor(item)),
+                  NetImage(c?.posterFor(item), fallbackTitle: item.name),
                   if (item.played)
                     const Positioned(top: 4, right: 4, child: _Badge(icon: Icons.check)),
                   if (!item.played && (item.unplayedCount ?? 0) > 0)

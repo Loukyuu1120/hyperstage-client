@@ -96,7 +96,9 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
               padding: const EdgeInsets.all(24),
               shrinkWrap: true,
               children: [
-                Text('放映台', style: text.headlineMedium, textAlign: TextAlign.center),
+                Center(child: Image.asset('assets/logo.png', width: 96, height: 96)),
+                const SizedBox(height: 12),
+                Text('放映台', style: text.headlineMedium?.copyWith(fontWeight: FontWeight.w800), textAlign: TextAlign.center),
                 const SizedBox(height: 8),
                 Text(connected ? '已连上 $_serverName' : '连接你的放映台服务器',
                     style: text.bodyMedium, textAlign: TextAlign.center),
@@ -109,7 +111,7 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                   decoration: const InputDecoration(
                     labelText: '服务器地址',
                     hintText: '192.168.1.10:8098 或 https://stage.example.com',
-                    border: OutlineInputBorder(),
+                    
                   ),
                   onSubmitted: (_) => _connect(),
                 ),
@@ -132,13 +134,13 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                   TextField(
                     controller: _user,
                     autocorrect: false,
-                    decoration: const InputDecoration(labelText: '用户名', border: OutlineInputBorder()),
+                    decoration: const InputDecoration(labelText: '用户名'),
                   ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: _pw,
                     obscureText: true,
-                    decoration: const InputDecoration(labelText: '密码', border: OutlineInputBorder()),
+                    decoration: const InputDecoration(labelText: '密码'),
                     onSubmitted: (_) => _login(),
                   ),
                 ],

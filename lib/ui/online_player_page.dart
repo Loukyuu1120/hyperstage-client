@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -10,12 +9,13 @@ import '../api/client.dart';
 import '../api/online.dart';
 import '../state/session.dart';
 import 'online_detail_page.dart';
+import 'widgets/stage_player.dart';
 
 /// 直连多久没出画面就改走放映台中转，和网页端一样是 10 秒。
 const directWait = Duration(seconds: 10);
 
 /// 在线片源的播放器。放映台给了视频网站的原地址时先直连，省 NAS 带宽；
-/// 10 秒没出画面或者报错，就改走放映台中转，并且这次打开 App 期间这个片源都不再试直连。
+/// 10 秒没出画面或者报错，就改走放映台中转，这次打开 App 期间这个片源都不再试直连。
 class OnlinePlayerPage extends ConsumerStatefulWidget {
   const OnlinePlayerPage({super.key, required this.show, required this.index, this.startMs = 0});
   final OnlineShow show;
@@ -40,6 +40,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   String? _error;
   String? _notice;
   Timer? _directTimer;
+  Timer? _noticeTimer;
   Timer? _saveTimer;
   final _subs = <StreamSubscription<dynamic>>[];
 
@@ -49,7 +50,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   @override
   void initState() {
     super.initState();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    PlayerScreen.enter();
     _subs
       ..add(_player.stream.duration.listen((d) {
         if (d > Duration.zero) _markReady();
@@ -69,19 +70,21 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     if (_ready) return;
     _ready = true;
     _directTimer?.cancel();
+    if (mounted && _error != null) setState(() => _error = null);
   }
 
   void _onError(String e) {
     if (_direct && !_ready) {
       _fallback('直连出错');
     } else if (mounted && !_ready) {
-      setState(() => _error = '视频放不出来，可能是网站那边断了');
+      setState(() => _error = '视频放不出来，可能是网站那边断了或者地址过期了，点重试会重新取地址');
     }
   }
 
   Future<void> _openEpisode(int i, int startMs) async {
     final seq = ++_seq;
     await _save();
+    if (!mounted) return;
     setState(() {
       _index = i;
       _error = null;
@@ -120,10 +123,14 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   /// 直连不行：记下这个片源，改走放映台中转，从刚才的位置接着放。
   Future<void> _fallback(String why) async {
     final p = _play;
-    if (p == null || !_direct) return;
+    if (p == null || !_direct || !mounted) return;
     noDirectSources.add(sourceId);
     final pos = _player.state.position.inMilliseconds;
-    if (mounted) setState(() => _notice = '$why，改由服务器中转');
+    setState(() => _notice = '$why，改由服务器中转');
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _notice = null);
+    });
     await _start(p.relayUrl, direct: false, startMs: pos);
   }
 
@@ -140,106 +147,64 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
 
   @override
   void dispose() {
-    _save();
+    // 先停播放器、恢复屏幕方向
     _directTimer?.cancel();
     _saveTimer?.cancel();
+    _noticeTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
+    _save();
+    _player.pause();
+    PlayerScreen.leave();
     _player.dispose();
     _client.onlineStop();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
-  }
-
-  void _pickEpisode() {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (c) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Wrap(spacing: 8, runSpacing: 8, children: [
-            for (var i = 0; i < show.episodes.length; i++)
-              (i == _index ? FilledButton.new : OutlinedButton.new)(
-                onPressed: () {
-                  Navigator.pop(c);
-                  _openEpisode(i, 0);
-                },
-                child: Text(show.episodes[i].name),
-              ),
-          ]),
-        ),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     final multi = show.episodes.length > 1;
-    final title = multi ? '${show.detail.title} · ${show.episodes[_index].name}' : show.detail.title;
+    final title = multi ? '${show.detail.title}  ${show.episodes[_index].name}' : show.detail.title;
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(children: [
-        Positioned.fill(
-          child: _error != null
-              ? Center(
+      body: StagePlayerView(
+        player: _player,
+        controller: _video,
+        title: title,
+        onClose: () => Navigator.of(context).maybePop(),
+        onPrev: multi && _index > 0 ? () => _openEpisode(_index - 1, 0) : null,
+        onNext: multi && _index + 1 < show.episodes.length ? () => _openEpisode(_index + 1, 0) : null,
+        episodes: multi
+            ? [
+                for (var i = 0; i < show.episodes.length; i++)
+                  PlayerMenuItem(show.episodes[i].name, i == _index, () => _openEpisode(i, 0)),
+              ]
+            : null,
+        overlay: _error != null
+            ? Center(
+                child: Container(
+                  margin: const EdgeInsets.all(32),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(color: Colors.black87, borderRadius: BorderRadius.circular(14)),
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
-                    ),
+                    Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
+                    const SizedBox(height: 12),
                     FilledButton.tonal(onPressed: () => _openEpisode(_index, 0), child: const Text('重试')),
                   ]),
-                )
-              : MaterialVideoControlsTheme(
-                  normal: MaterialVideoControlsThemeData(
-                    topButtonBar: [
-                      const BackButton(color: Colors.white),
-                      Expanded(
-                        child: Text(title,
-                            maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white)),
-                      ),
-                      if (multi && _index > 0)
-                        IconButton(
-                          tooltip: '上一集',
-                          icon: const Icon(Icons.skip_previous, color: Colors.white),
-                          onPressed: () => _openEpisode(_index - 1, 0),
-                        ),
-                      if (multi && _index + 1 < show.episodes.length)
-                        IconButton(
-                          tooltip: '下一集',
-                          icon: const Icon(Icons.skip_next, color: Colors.white),
-                          onPressed: () => _openEpisode(_index + 1, 0),
-                        ),
-                      if (multi)
-                        IconButton(
-                          tooltip: '选集',
-                          icon: const Icon(Icons.list, color: Colors.white),
-                          onPressed: _pickEpisode,
-                        ),
-                    ],
-                  ),
-                  fullscreen: const MaterialVideoControlsThemeData(),
-                  child: Video(controller: _video),
                 ),
-        ),
-        if (_notice != null)
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 72,
-            child: SafeArea(
-              child: Center(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(16)),
-                  child: Text(_notice!, style: const TextStyle(color: Colors.white)),
-                ),
-              ),
-            ),
-          ),
-      ]),
+              )
+            : _notice != null
+                ? Align(
+                    alignment: const Alignment(0, 0.55),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(18)),
+                      child: Text(_notice!, style: const TextStyle(color: Colors.white)),
+                    ),
+                  )
+                : null,
+      ),
     );
   }
 }

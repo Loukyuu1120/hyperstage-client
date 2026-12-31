@@ -12,6 +12,7 @@ import 'ui/online_detail_page.dart';
 import 'ui/online_page.dart';
 import 'ui/player_page.dart';
 import 'ui/search_page.dart';
+import 'ui/widgets/glass.dart';
 
 /// 登录状态变化时让路由重新判断要不要跳到连接页。
 class _SessionListenable extends ChangeNotifier {
@@ -73,22 +74,23 @@ class _Shell extends StatelessWidget {
   const _Shell(this.shell);
   final StatefulNavigationShell shell;
 
+  static const _items = [
+    GlassNavItem(Icons.home_outlined, Icons.home_rounded, '首页'),
+    GlassNavItem(Icons.video_library_outlined, Icons.video_library_rounded, '媒体库'),
+    GlassNavItem(Icons.live_tv_outlined, Icons.live_tv_rounded, '在线'),
+    GlassNavItem(Icons.search_rounded, Icons.search_rounded, '搜索'),
+    GlassNavItem(Icons.person_outline_rounded, Icons.person_rounded, '我的'),
+  ];
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      extendBody: true,
       body: shell,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: shell.currentIndex,
-        onDestinationSelected: (i) => shell.goBranch(i, initialLocation: i == shell.currentIndex),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: '首页'),
-          NavigationDestination(
-              icon: Icon(Icons.video_library_outlined), selectedIcon: Icon(Icons.video_library), label: '媒体库'),
-          NavigationDestination(
-              icon: Icon(Icons.live_tv_outlined), selectedIcon: Icon(Icons.live_tv), label: '在线'),
-          NavigationDestination(icon: Icon(Icons.search), label: '搜索'),
-          NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: '我的'),
-        ],
+      bottomNavigationBar: GlassNavBar(
+        items: _items,
+        index: shell.currentIndex,
+        onTap: (i) => shell.goBranch(i, initialLocation: i == shell.currentIndex),
       ),
     );
   }

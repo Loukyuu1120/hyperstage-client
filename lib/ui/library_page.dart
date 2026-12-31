@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/models.dart';
 import '../state/session.dart';
 import 'widgets/common.dart';
+import 'widgets/glass.dart';
 
 /// 媒体库列表。
 class ViewsPage extends ConsumerWidget {
@@ -18,7 +19,7 @@ class ViewsPage extends ConsumerWidget {
         value: views,
         onRetry: () => ref.invalidate(viewsProvider),
         builder: (list) => ListView.separated(
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(16, 16, 16, navInset(context)),
           itemCount: list.length,
           separatorBuilder: (_, _) => const SizedBox(height: 12),
           itemBuilder: (_, i) => _ViewTile(list[i]),

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../state/session.dart';
+import 'widgets/glass.dart';
 
 class MePage extends ConsumerWidget {
   const MePage({super.key});
@@ -13,7 +14,7 @@ class MePage extends ConsumerWidget {
     final nsfw = ref.watch(nsfwProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('我的')),
-      body: ListView(children: [
+      body: ListView(padding: EdgeInsets.only(bottom: navInset(context)), children: [
         ListTile(
           leading: const CircleAvatar(child: Icon(Icons.person)),
           title: Text(s?.userName ?? ''),

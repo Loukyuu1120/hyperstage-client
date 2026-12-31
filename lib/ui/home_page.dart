@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../state/session.dart';
 import 'widgets/common.dart';
+import 'widgets/glass.dart';
 
 /// 首页：继续观看、下一集、推荐、各库最新。
 class HomePage extends ConsumerWidget {
@@ -26,7 +27,7 @@ class HomePage extends ConsumerWidget {
           value: home,
           onRetry: () => ref.invalidate(homeProvider),
           builder: (h) => ListView(
-            padding: const EdgeInsets.only(bottom: 24),
+            padding: EdgeInsets.only(bottom: navInset(context)),
             children: [
               ItemRow(title: '继续观看', items: h.resume),
               ItemRow(title: '下一集', items: h.nextUp),

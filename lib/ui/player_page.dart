@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -9,8 +8,9 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../api/client.dart';
 import '../api/models.dart';
 import '../state/session.dart';
+import 'widgets/stage_player.dart';
 
-/// 播放页。放映台不转码，原文件直接交给 libmpv 解，HEVC、DTS、TrueHD、MKV 都能放。
+/// 媒体库的播放页。放映台不转码，原文件直接交给 libmpv 解，HEVC、DTS、TrueHD、MKV 都能放。
 class PlayerPage extends ConsumerStatefulWidget {
   const PlayerPage({super.key, required this.itemId, this.startTicks = 0});
   final String itemId;
@@ -24,32 +24,51 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   late final Player _player = Player(configuration: const PlayerConfiguration(title: '放映台'));
   late final VideoController _video = VideoController(_player);
   late final HyperStageClient _client = ref.read(clientProvider)!;
+  late final ProviderContainer _container = ProviderScope.containerOf(context, listen: false);
 
+  late String _itemId = widget.itemId;
   BaseItem? _item;
+  List<BaseItem> _episodes = const [];
   List<MediaSource> _sources = const [];
   MediaSource? _source;
   String _playSessionId = '';
   String? _error;
   Timer? _progressTimer;
   bool _started = false;
+  StreamSubscription<bool>? _done;
 
   @override
   void initState() {
     super.initState();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+    _container.hashCode; // 现在就取，dispose 时 context 已经不能用了
+    PlayerScreen.enter();
     // 115 直链绑定 User-Agent，播放器要和接口请求用同一个
     final native = _player.platform;
-    if (native is NativePlayer) {
-      native.setProperty('user-agent', userAgent);
-    }
-    _prepare();
+    if (native is NativePlayer) native.setProperty('user-agent', userAgent);
+    _done = _player.stream.completed.listen((d) {
+      if (d) _step(1);
+    });
+    _load(widget.itemId, widget.startTicks);
   }
 
-  Future<void> _prepare() async {
+  int get _epIndex => _episodes.indexWhere((e) => e.id == _itemId);
+
+  void _step(int n) {
+    final i = _epIndex + n;
+    if (_epIndex < 0 || i < 0 || i >= _episodes.length) return;
+    final e = _episodes[i];
+    _load(e.id, e.played ? 0 : e.positionTicks);
+  }
+
+  Future<void> _load(String id, int startTicks) async {
+    if (_started) await _reportStopped();
+    setState(() {
+      _itemId = id;
+      _error = null;
+    });
     try {
-      final item = await _client.item(widget.itemId);
-      final info = await _client.playbackInfo(widget.itemId);
+      final item = await _client.item(id);
+      final info = await _client.playbackInfo(id);
       if (info.sources.isEmpty) throw ApiError('这个条目没有可播放的片源');
       if (!mounted) return;
       setState(() {
@@ -57,16 +76,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         _sources = info.sources;
         _playSessionId = info.playSessionId;
       });
-      await _open(info.sources.first, Duration(microseconds: widget.startTicks ~/ 10));
+      if (item.type == 'Episode' && item.seriesId != null && !_episodes.any((e) => e.id == id)) {
+        _client.episodes(item.seriesId!, seasonId: item.seasonId).then((l) {
+          if (mounted) setState(() => _episodes = l);
+        }).catchError((_) {});
+      }
+      await _open(info.sources.first, Duration(microseconds: startTicks ~/ 10));
     } catch (e) {
       if (mounted) setState(() => _error = '$e');
     }
   }
 
   Future<void> _open(MediaSource src, Duration start) async {
-    if (_started) await _reportStopped();
+    if (_started && src.id != _source?.id) await _reportStopped();
     setState(() => _source = src);
-    final url = _client.streamUrl(widget.itemId, src, _playSessionId);
+    final url = _client.streamUrl(_itemId, src, _playSessionId);
     await _player.open(Media(url, httpHeaders: _client.mediaHeaders, start: start));
     // 外挂字幕：放映台给的 DeliveryUrl
     final subs = src.externalSubtitles;
@@ -87,7 +111,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   Map<String, dynamic> _body(Duration position, {bool? paused}) => {
-        'ItemId': widget.itemId,
+        'ItemId': _itemId,
         'MediaSourceId': _source?.id,
         'PlaySessionId': _playSessionId,
         'PositionTicks': position.inMicroseconds * 10,
@@ -105,72 +129,90 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   @override
   void dispose() {
+    // 先停播放器、恢复屏幕方向，别的清理放后面，哪一步出错都不影响这两件事
+    final pos = _player.state.position;
+    _progressTimer?.cancel();
+    _done?.cancel();
+    _player.pause();
+    PlayerScreen.leave();
     if (_started) {
-      _reportStopped();
-      ref.invalidate(homeProvider);
-      ref.invalidate(itemProvider(widget.itemId));
+      _client.reportStopped({..._body(pos, paused: true)}).catchError((_) {});
     }
     _player.dispose();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations(const []);
+    // 不能在 dispose 里用 ref，改用提前拿到的容器刷新首页和详情的进度
+    _container.invalidate(homeProvider);
+    _container.invalidate(itemProvider(widget.itemId));
+    _container.invalidate(itemProvider(_itemId));
     super.dispose();
-  }
-
-  void _pickSource() {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (c) => SafeArea(
-        child: ListView(shrinkWrap: true, children: [
-          for (final s in _sources)
-            ListTile(
-              title: Text(s.name.isEmpty ? (s.container ?? s.id) : s.name),
-              trailing: s.id == _source?.id ? const Icon(Icons.check) : null,
-              onTap: () {
-                Navigator.pop(c);
-                _open(s, _player.state.position);
-              },
-            ),
-        ]),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final title = _item == null
+    final it = _item;
+    final title = it == null
         ? ''
-        : _item!.type == 'Episode'
-            ? '${_item!.seriesName ?? ''} ${_item!.subtitle.split(' · ').last} ${_item!.name}'
-            : _item!.name;
+        : it.type == 'Episode'
+            ? '${it.seriesName ?? ''}  ${it.subtitle.split(' · ').last}  ${it.name}'
+            : it.name;
+    final i = _epIndex;
     return Scaffold(
       backgroundColor: Colors.black,
-      body: _error != null
-          ? Center(
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Text(_error!, style: const TextStyle(color: Colors.white)),
-                const SizedBox(height: 12),
-                FilledButton.tonal(onPressed: () => Navigator.of(context).pop(), child: const Text('返回')),
-              ]),
-            )
-          : MaterialVideoControlsTheme(
-              normal: MaterialVideoControlsThemeData(
-                topButtonBar: [
-                  const BackButton(color: Colors.white),
-                  Expanded(
-                    child: Text(title,
-                        maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white)),
-                  ),
-                  if (_sources.length > 1)
-                    IconButton(
-                      tooltip: '换版本',
-                      icon: const Icon(Icons.video_settings, color: Colors.white),
-                      onPressed: _pickSource,
-                    ),
-                ],
-              ),
-              fullscreen: const MaterialVideoControlsThemeData(),
-              child: Video(controller: _video),
+      body: _error != null && it == null
+          ? _ErrorView(message: _error!, onBack: () => Navigator.of(context).pop())
+          : StagePlayerView(
+              player: _player,
+              controller: _video,
+              title: title,
+              onClose: () => Navigator.of(context).maybePop(),
+              onPrev: i > 0 ? () => _step(-1) : null,
+              onNext: i >= 0 && i + 1 < _episodes.length ? () => _step(1) : null,
+              episodes: _episodes.isEmpty
+                  ? null
+                  : [
+                      for (final e in _episodes)
+                        PlayerMenuItem('${e.indexNumber ?? ''}. ${e.name}', e.id == _itemId,
+                            () => _load(e.id, e.played ? 0 : e.positionTicks)),
+                    ],
+              moreTitle: '版本',
+              moreItems: [
+                for (final s in _sources)
+                  PlayerMenuItem(s.name.isEmpty ? (s.container ?? s.id) : s.name, s.id == _source?.id,
+                      () => _open(s, _player.state.position)),
+              ],
+              overlay: _error == null ? null : _ErrorBanner(_error!),
             ),
     );
   }
+}
+
+class _ErrorView extends StatelessWidget {
+  const _ErrorView({required this.message, required this.onBack});
+  final String message;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
+          ),
+          FilledButton.tonal(onPressed: onBack, child: const Text('返回')),
+        ]),
+      );
+}
+
+class _ErrorBanner extends StatelessWidget {
+  const _ErrorBanner(this.message);
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Container(
+          margin: const EdgeInsets.all(32),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
+          child: Text(message, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
+        ),
+      );
 }

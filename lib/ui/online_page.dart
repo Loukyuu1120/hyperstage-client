@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/online.dart';
 import '../state/session.dart';
 import 'widgets/common.dart';
+import 'widgets/glass.dart';
 
 final onlineSourcesProvider =
     FutureProvider.autoDispose<List<OnlineSource>>((ref) => requireClient(ref).onlineSources());
@@ -107,6 +108,7 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
   Future<void> _reload() async {
     setState(() {
       _items.clear();
+      _askedAt = -1;
       _page = 1;
       _more = false;
       _error = null;
@@ -140,8 +142,11 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
     }
   }
 
+  int _askedAt = -1;
+
   void _nextPage() {
-    if (_loading || !_more) return;
+    if (_loading || !_more || _askedAt == _items.length) return;
+    _askedAt = _items.length;
     // 首页那一页之后接着翻当前分类
     if (_search == null && _cat == null && _cats.isNotEmpty) _cat = _cats.first.id;
     _page++;
@@ -181,7 +186,6 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
                             _search = null;
                             _reload();
                           }),
-                  border: const OutlineInputBorder(),
                   isDense: true,
                 ),
                 onSubmitted: (v) {
@@ -249,6 +253,14 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
               child: Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Text('「${src.name}」没打开：$_error', textAlign: TextAlign.center),
+                  if (_error!.contains('网站拒绝了访问')) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '是这个片源的网站拒绝了放映台服务器的访问，网页端打开也一样。可以在控制台的片源插件里打开「走系统代理」再试，或者过一阵再看。',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   FilledButton.tonal(onPressed: _reload, child: const Text('重试')),
                 ]),
@@ -264,10 +276,10 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
               padding: const EdgeInsets.all(16),
               sliver: SliverGrid.builder(
                 gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                  maxCrossAxisExtent: wide ? 220 : 140,
-                  childAspectRatio: wide ? 1.1 : 0.52,
+                  maxCrossAxisExtent: wide ? 240 : 140,
+                  childAspectRatio: wide ? 1.12 : 0.5,
                   crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
+                  mainAxisSpacing: 16,
                 ),
                 itemCount: _items.length,
                 itemBuilder: (_, i) => _OnlineCardView(
@@ -282,6 +294,7 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
             const SliverToBoxAdapter(
               child: Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
             ),
+          SliverToBoxAdapter(child: SizedBox(height: navInset(context))),
         ]),
       ),
     );
@@ -298,20 +311,37 @@ class _OnlineCardView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+    // 视频网站的 remarks 多半是时长，放到图上；短剧的是「全 80 集」之类，放在片名下面
+    final onImage = source.isVideo && card.remarks.isNotEmpty;
     return SizedBox(
       width: width,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: () => context.push('/online/${Uri.encodeComponent(source.id)}/${Uri.encodeComponent(card.id)}'),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           AspectRatio(
             aspectRatio: source.isVideo ? 16 / 9 : 2 / 3,
-            child: ClipRRect(borderRadius: BorderRadius.circular(8), child: NetImage(imageUrl)),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Stack(fit: StackFit.expand, children: [
+                NetImage(imageUrl, fallbackTitle: card.title),
+                if (onImage)
+                  Positioned(
+                    right: 6,
+                    bottom: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(6)),
+                      child: Text(card.remarks, style: const TextStyle(color: Colors.white, fontSize: 11)),
+                    ),
+                  ),
+              ]),
+            ),
           ),
           const SizedBox(height: 6),
-          Text(card.title, maxLines: source.isVideo ? 2 : 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium),
-          if (card.remarks.isNotEmpty)
-            Text(card.remarks, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall),
+          Text(card.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: text.bodyMedium?.copyWith(height: 1.3)),
+          if (!onImage && card.remarks.isNotEmpty)
+            Text(card.remarks, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ]),
       ),
     );

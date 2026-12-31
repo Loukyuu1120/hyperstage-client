@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/models.dart';
 import '../state/session.dart';
 import 'widgets/common.dart';
+import 'widgets/glass.dart';
 
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
@@ -74,7 +75,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
               : _results.isEmpty
                   ? Center(child: Text(_q.text.isEmpty ? '输入关键词开始搜索' : '没找到相关内容'))
                   : GridView.builder(
-                      padding: const EdgeInsets.all(16),
+                      padding: EdgeInsets.fromLTRB(16, 16, 16, navInset(context)),
                       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                         maxCrossAxisExtent: 140,
                         childAspectRatio: 0.52,
