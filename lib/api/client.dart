@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import 'models.dart';
+import 'media_marks.dart';
 
 const appName = 'HyperStage';
 const appVersion = '0.1.0';
@@ -262,18 +263,13 @@ class HyperStageClient {
           .items;
 
   /// 各家评分：/HyperStage/About/{id}
-  Future<List<({String source, String score})>> ratings(String id) async {
-    try {
-      final data = (await _get('/HyperStage/About/$id')) as Map;
-      return ((data['Ratings'] as List?) ?? const [])
-          .whereType<Map>()
-          .map((r) => (source: r['Source'].toString(), score: r['Score'].toString()))
-          .toList();
-    } catch (_) {
-      return const [];
-    }
-  }
+  Future<List<Rating>> ratings(String id) async =>
+      parseRatings(await _get('/HyperStage/About/${Uri.encodeComponent(id)}'));
 
+  Future<List<BaseItem>> latestWithEpisodes(String library) async =>
+      BaseItem.listOf(await _get('/Users/$userId/Items/Latest', {
+        'ParentId': library, 'Limit': 16, 'GroupItems': true, 'Fields': '$_fields,LatestEpisode,Status',
+      }));
   // ---- 已看、收藏 ----
 
   Future<void> setPlayed(String id, bool played) =>
@@ -308,10 +304,31 @@ class HyperStageClient {
     );
   }
 
+  Future<Map<String,dynamic>> isoInfo(String itemId, String sourceId) async {
+    try {
+      final response = await _dio.get('/HyperStage/Iso/$itemId/Info',
+        queryParameters: {'MediaSourceId':sourceId,'Hevc':1},
+        options:Options(receiveTimeout:const Duration(seconds:85)));
+      final info = (response.data as Map).cast<String,dynamic>();
+      if(info['Ffmpeg']!=true) throw ApiError(info['Message']?.toString() ?? '放映台没有可用的 ffmpeg');
+      return info;
+    } on DioException catch(e){
+      if(e.response?.statusCode==404) throw ApiError('放映台没有提供原盘播放接口，请检查服务端版本和片源');
+      throw _wrap(e);
+    }
+  }
+
+  String isoUrl(String itemId,String sourceId,String session, Duration start,{int? audioId}) =>
+    Uri.parse('$baseUrl/HyperStage/Iso/$itemId/stream.mp4').replace(queryParameters:{
+      'MediaSourceId':sourceId,'Start':(start.inMilliseconds/1000).toStringAsFixed(3),
+      'Hevc':'1','PlaySessionId':session,'DeviceId':deviceId,'api_key':?token,
+      if(audioId!=null)'AudioId':'$audioId',
+    }).toString();
+
   /// 直链地址：服务器会 302 到网盘直链，或者在需要时自己中转。
   String streamUrl(String itemId, MediaSource src, String playSessionId) {
     final t = src.transcodingUrl;
-    if (t != null && t.isNotEmpty) return absolute(t);
+    if (!src.isIso && t != null && t.isNotEmpty) return absolute(t);
     return Uri.parse('$baseUrl/Videos/$itemId/stream').replace(queryParameters: {
       'Static': 'true',
       'MediaSourceId': src.id,

@@ -118,7 +118,14 @@ class DisplayStage extends HyperStageClient {
   @override
   Future<List<BaseItem>> similar(String id) async => [show];
   @override
-  Future<List<({String source, String score})>> ratings(String id) async => [];
+  Future<List<({String source, String score})>> ratings(String id) async => [
+    (source: 'imdb', score: '8.4'),
+    (source: 'tmdb', score: '8.7'),
+    (source: 'tomato', score: '95%'),
+  ];
+
+  @override
+  Future<List<BaseItem>> latestWithEpisodes(String library) async => [show];
 }
 
 Future<Widget> displayApp(DisplayStage stage) async {
@@ -199,6 +206,10 @@ void main() {
     await tap(tester, find.byTooltip('搜索'));
     await tap(tester, find.text('山海之间'));
     expect(find.text('第 1 季'), findsOneWidget);
+    expect(find.text('IMDb'), findsOneWidget);
+    expect(find.text('95%'), findsOneWidget);
+    expect(find.text('SDR'), findsWidgets);
+    expect(find.text('HEVC'), findsWidgets);
     await tap(tester, find.text('7'));
     final page = tester.widget<PageView>(find.byType(PageView));
     expect(page.controller!.page, 7 - 1);

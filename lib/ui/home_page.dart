@@ -4,9 +4,35 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/models.dart';
+import '../api/media_marks.dart';
+import 'widgets/media_marks.dart';
 import '../state/session.dart';
 import 'widgets/common.dart';
 import 'widgets/glass.dart';
+
+final _latestProvider = FutureProvider.autoDispose.family<List<BaseItem>, String>(
+  (ref, id) => requireClient(ref).latestWithEpisodes(id),
+);
+
+class _LatestRow extends ConsumerWidget {
+  const _LatestRow(this.library);
+  final ({String libraryId, String name, List<BaseItem> items}) library;
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final items = library.items;
+    final needsEpisodes = items.any((i) => i.type == 'Series' && i.raw['LatestEpisode'] == null);
+    final extra = needsEpisodes ? ref.watch(_latestProvider(library.libraryId)).value : null;
+    final updates = {
+      for (final i in extra ?? const <BaseItem>[])
+        if (i.raw['LatestEpisode'] != null) i.id: i,
+    };
+    return ItemRow(
+      title: library.name,
+      items: [for (final i in items) updates[i.id] ?? i],
+      onMore: () => context.push('/library/${library.libraryId}?name=${Uri.encodeComponent(library.name)}'),
+    );
+  }
+}
 
 class HomePage extends ConsumerWidget {
   const HomePage({super.key});
@@ -21,6 +47,7 @@ class HomePage extends ConsumerWidget {
         edgeOffset: MediaQuery.paddingOf(context).top,
         onRefresh: () async {
           ref.invalidate(recommendProvider);
+          ref.invalidate(_latestProvider);
           return ref.refresh(homeProvider.future);
         },
         child: AsyncBody(
@@ -46,12 +73,7 @@ class HomePage extends ConsumerWidget {
                 if (h.views.isNotEmpty) _Libraries(h.views),
                 ItemRow(title: '下一集', items: h.nextUp, wide: true),
                 ...?rec.value?.map((r) => ItemRow(title: r.name, items: r.items)),
-                for (final l in h.latest)
-                  ItemRow(
-                    title: l.name,
-                    items: l.items,
-                    onMore: () => context.push('/library/${l.libraryId}?name=${Uri.encodeComponent(l.name)}'),
-                  ),
+                for (final l in h.latest) _LatestRow(l),
                 if (slides.isEmpty) const EmptyPanel(Icons.video_library_outlined, '媒体库还是空的，先在控制台导入影片'),
               ],
             );
@@ -178,6 +200,7 @@ class _SpotlightState extends ConsumerState<_Spotlight> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                          MediaMarks(it.marks, compact: true),
                           const SizedBox(height: 18),
                           Row(
                             children: [

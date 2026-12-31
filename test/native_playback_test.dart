@@ -82,4 +82,17 @@ void main() {
     expect(next, 1);
     expect(player.state.playing, isFalse);
   });
+  testWidgets('定时暂停可取消，重新设置后只在新截止时间暂停', (tester) async {
+    final player = TestPlayer();
+    final session = NativePlayback();
+    session.setSleep(player, const Duration(minutes: 15));
+    session.setSleep(player, null);
+    await tester.pump(const Duration(minutes: 16));
+    expect(player.state.playing, isTrue);
+    session.setSleep(player, const Duration(minutes: 30));
+    await tester.pump(const Duration(minutes: 30));
+    expect(player.state.playing, isFalse);
+    expect(session.sleepUntil, isNull);
+    session.dispose();
+  });
 }

@@ -10,7 +10,9 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../api/client.dart';
+import '../api/iso_stream.dart';
 import '../api/models.dart';
+import '../api/media_marks.dart';
 import '../state/session.dart';
 import '../state/video_color.dart';
 import 'widgets/stage_player.dart';
@@ -51,6 +53,43 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   Timer? _progressTimer;
   bool _started = false;
   StreamSubscription<bool>? _done;
+  StreamSubscription<int?>? _videoReady;
+  IsoStream? _disc;
+  Map<String, dynamic>? _iso;
+  int? _audioId;
+  int _request = 0;
+  Duration _offset = Duration.zero;
+  Duration _pendingStart = Duration.zero;
+  Timer? _watchdog;
+  bool _opening = false;
+  String? _notice;
+
+  Duration get _position => _opening ? _pendingStart : _offset + _player.state.position;
+  Duration get _discDuration {
+    final seconds = (_iso?['Duration'] as num?)?.toDouble() ?? 0;
+    return seconds > 0
+        ? Duration(milliseconds: (seconds * 1000).round())
+        : Duration(microseconds: (_item?.runTimeTicks ?? 0) ~/ 10);
+  }
+
+  List<Map> get _audio => (_iso?['Audio'] as List? ?? const []).whereType<Map>().toList();
+
+  void _resetDisc() {
+    _watchdog?.cancel();
+    _videoReady?.cancel();
+    _disc?.close();
+    _disc = null;
+    _iso = null;
+    _offset = Duration.zero;
+    _audioId = null;
+    _notice = null;
+    _opening = false;
+  }
+
+  void _retryDisc() {
+    final src = _source;
+    if (src != null) _open(src, _position, relay: true);
+  }
 
   @override
   void initState() {
@@ -64,7 +103,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     final native = _player.platform;
     if (native is NativePlayer) native.setProperty('user-agent', userAgent);
     _done = _player.stream.completed.listen((d) {
-      if (d) _step(1);
+      if (!d || !mounted || _opening || _source == null) return;
+      if (_source!.isIso && _discDuration > Duration.zero && _position + const Duration(seconds: 8) < _discDuration) {
+        if (_disc != null) {
+          _retryDisc();
+        } else {
+          setState(() => _error = '原盘视频提前中断');
+        }
+        return;
+      }
+      _step(1);
     });
     _load(widget.itemId, widget.startTicks);
   }
@@ -79,7 +127,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   }
 
   Future<void> _load(String id, int startTicks) async {
+    final request = ++_request;
     if (_started) await _reportStopped();
+    if (!mounted || request != _request) return;
+    _started = false;
+    _resetDisc();
     setState(() {
       _itemId = id;
       _source = null;
@@ -89,7 +141,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       final item = await _client.item(id);
       final info = await _client.playbackInfo(id);
       if (info.sources.isEmpty) throw ApiError('这个条目没有可播放的片源');
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _item = item;
         _sources = info.sources;
@@ -105,7 +157,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       }
       await _open(info.sources.first, Duration(microseconds: startTicks ~/ 10));
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted && request == _request) setState(() => _error = '$e');
     }
   }
 
@@ -118,11 +170,99 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       ),
   ];
 
-  Future<void> _open(MediaSource src, Duration start) async {
-    if (_started && src.id != _source?.id) await _reportStopped();
-    setState(() => _source = src);
-    final url = _client.streamUrl(_itemId, src, _playSessionId);
-    await _player.open(Media(url, httpHeaders: _client.mediaHeaders, start: start));
+  Future<void> _open(MediaSource src, Duration start, {bool relay = false, int? audio}) async {
+    final request = ++_request;
+    bool current() => mounted && request == _request;
+    final same = src.id == _source?.id;
+    final saved = same && relay ? _iso : null;
+    final selected = audio ?? (same ? _audioId : null);
+    if (_started && !same) await _reportStopped();
+    if (!current()) return;
+    if (!same) _started = false;
+    _progressTimer?.cancel();
+    _resetDisc();
+    setState(() {
+      _source = src;
+      _error = null;
+      _opening = true;
+      _pendingStart = start;
+      _notice = src.isIso ? '正在读取原盘目录…' : null;
+    });
+    try {
+      var url = _client.streamUrl(_itemId, src, _playSessionId);
+      if (src.isIso) {
+        await _player.stop();
+        if (!current()) return;
+        if (!relay) {
+          final disc = _disc = IsoStream(Uri.parse(url));
+          try {
+            url = (await disc.open().timeout(const Duration(seconds: 30))).toString();
+          } catch (_) {
+            disc.close();
+            if (!current()) return;
+            _disc = null;
+          }
+        }
+        if (!current()) return;
+        if (_disc == null) {
+          setState(() => _notice = '正在通过放映台读取原盘正片…');
+          final info = saved ?? await _client.isoInfo(_itemId, src.id);
+          if (!current()) return;
+          _iso = info;
+          final zh = _audio
+              .where(
+                (a) => RegExp(
+                  r'^(chi|zho|zh|chs|cht|cmn)$',
+                  caseSensitive: false,
+                ).hasMatch(a['Language']?.toString() ?? ''),
+              )
+              .firstOrNull;
+          _audioId = selected ?? int.tryParse("${(zh ?? _audio.firstOrNull)?['Id']}");
+          _offset = start;
+          url = _client.isoUrl(_itemId, src.id, _playSessionId, start, audioId: _audioId);
+        }
+        setState(() => _notice = _disc != null ? '正在直读 115 原盘正片…' : '正在等待放映台输出视频…');
+        _videoReady = _player.stream.width.listen((width) {
+          if (current() && (width ?? 0) > 0) {
+            _videoReady?.cancel();
+            _watchdog?.cancel();
+            setState(() {
+              _notice = null;
+              _error = null;
+              _opening = false;
+            });
+          }
+        });
+        _watchdog = Timer(Duration(seconds: _disc == null ? 95 : 25), () {
+          if (!current() || !_opening) return;
+          if (_disc != null) {
+            _open(src, start, relay: true);
+          } else {
+            setState(() {
+              _error = '放映台未输出原盘视频，请检查 ffmpeg 和原盘播放权限';
+              _notice = null;
+            });
+          }
+        });
+      }
+      await _player.open(
+        Media(url, httpHeaders: _disc == null ? _client.mediaHeaders : null, start: _iso == null ? start : null),
+      );
+      if (!current()) return;
+      if (!src.isIso) _opening = false;
+    } catch (e) {
+      if (!current()) return;
+      _watchdog?.cancel();
+      if (_disc != null) {
+        await _open(src, start, relay: true);
+        return;
+      }
+      setState(() {
+        _notice = null;
+        _error = e is ApiError ? e.message : '打开视频失败，请检查片源或重试';
+      });
+      return;
+    }
     // 外挂字幕：放映台给的 DeliveryUrl
     final subs = _external(src);
     if (subs.isNotEmpty) {
@@ -132,11 +272,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         /* 字幕不可用时继续播放 */
       }
     }
+    if (!current()) return;
     _started = true;
     unawaited(_client.reportStart(_body(start)).catchError((_) {}));
     _progressTimer?.cancel();
     _progressTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      _client.reportProgress(_body(_player.state.position)).catchError((_) {});
+      _client.reportProgress(_body(_position)).catchError((_) {});
     });
   }
 
@@ -148,27 +289,33 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     'IsPaused':
         paused ?? !(_color.nativePlayback.position == null ? _player.state.playing : _color.nativePlayback.playing),
     'CanSeek': true,
-    'PlayMethod': (_source?.transcodingUrl?.isNotEmpty ?? false) ? 'Transcode' : 'DirectPlay',
+    'PlayMethod': _iso != null
+        ? (_iso!['Hardware'] == 'copy' ? 'DirectStream' : 'Transcode')
+        : (_source?.transcodingUrl?.isNotEmpty ?? false)
+        ? 'Transcode'
+        : 'DirectPlay',
   };
 
   Future<void> _reportStopped() async {
     _progressTimer?.cancel();
     try {
-      await _client.reportStopped(_body(_player.state.position, paused: true));
+      await _client.reportStopped(_body(_position, paused: true));
     } catch (_) {}
   }
 
   @override
   void dispose() {
     // 先停播放器、恢复屏幕方向，别的清理放后面，哪一步出错都不影响这两件事
-    final pos = _player.state.position;
+    final stopped = _body(_position, paused: true);
     _progressTimer?.cancel();
+    ++_request;
+    _resetDisc();
     _done?.cancel();
     _player.pause();
     _host?.detach(_player);
     PlayerScreen.leave();
     if (_started) {
-      _client.reportStopped({..._body(pos, paused: true)}).catchError((_) {});
+      _client.reportStopped(stopped).catchError((_) {});
     }
     _color.dispose();
     _player.dispose();
@@ -217,6 +364,31 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               player: _player,
               controller: _video,
               color: _color,
+              disc: _source?.isIso == true,
+              routeMark: _disc != null
+                  ? 'ISO 直读'
+                  : _iso != null
+                  ? 'ISO 兼容'
+                  : _source?.transcodingUrl?.isNotEmpty == true
+                  ? '转码'
+                  : null,
+              sourceMarksHint: _source != null && _iso == null && _source!.transcodingUrl?.isNotEmpty != true
+                  ? sourceMarks(_source!.raw)
+                  : const [],
+              offset: _offset,
+              fullDuration: _iso == null ? null : _discDuration,
+              seekDisc: _iso == null ? null : (time) => _open(_source!, time, relay: true),
+              discAudio: _iso == null
+                  ? null
+                  : [
+                      for (final track in _audio)
+                        if (int.tryParse("${track['Id']}") case final int id)
+                          PlayerMenuItem(
+                            track['Title']?.toString() ?? '音轨 $id',
+                            id == _audioId,
+                            () => _open(_source!, _position, relay: true, audio: id),
+                          ),
+                    ],
               title: title,
               onClose: _close,
               onPrev: i > 0 ? () => _step(-1) : null,
@@ -237,16 +409,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                           details: episodeDetails(e, e.id == _itemId ? _source : null),
                         ),
                     ],
-              moreTitle: '版本',
+              moreTitle: _source?.isIso == true ? '原盘播放与版本' : '版本',
               moreItems: [
+                if (_source?.isIso == true) ...[
+                  PlayerMenuItem('原盘直读', _disc != null, () => _open(_source!, _position)),
+                  PlayerMenuItem('放映台兼容播放', _iso != null, _retryDisc),
+                ],
                 for (final s in _sources)
                   PlayerMenuItem(
                     s.name.isEmpty ? (s.container ?? s.id) : s.name,
                     s.id == _source?.id,
-                    () => _open(s, _player.state.position),
+                    () => _open(s, _position),
                   ),
               ],
-              overlay: _error == null ? null : _ErrorBanner(_error!),
+              overlay: _error != null
+                  ? _ErrorBanner(_error!, retry: _source?.isIso == true ? _retryDisc : null)
+                  : _notice == null
+                  ? null
+                  : IgnorePointer(child: _ErrorBanner(_notice!)),
             ),
     );
   }
@@ -277,7 +457,8 @@ class _ErrorView extends StatelessWidget {
 }
 
 class _ErrorBanner extends StatelessWidget {
-  const _ErrorBanner(this.message);
+  const _ErrorBanner(this.message, {this.retry});
+  final VoidCallback? retry;
   final String message;
 
   @override
@@ -286,10 +467,16 @@ class _ErrorBanner extends StatelessWidget {
       margin: const EdgeInsets.all(32),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
-      child: Text(
-        message,
-        textAlign: TextAlign.center,
-        style: const TextStyle(color: Colors.white),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white),
+          ),
+          if (retry != null) TextButton(onPressed: retry, child: const Text('重试原盘播放')),
+        ],
       ),
     ),
   );

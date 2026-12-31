@@ -331,10 +331,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('服务器'), findsWidgets);
-    expect(seen, isEmpty);
-    await tester.tap(find.text('在线片源优先直连'));
-    await tester.pumpAndSettle();
     expect(find.text('Direct'), findsWidgets);
     expect(seen.length, 1);
     await tester.tap(find.text('在线片源优先直连'));
@@ -342,9 +338,13 @@ void main() {
     expect(find.text('服务器'), findsWidgets);
     expect(find.text('Direct'), findsNothing);
     expect(seen.length, 1);
+    await tester.tap(find.text('在线片源优先直连'));
+    await tester.pumpAndSettle();
+    expect(find.text('Direct'), findsWidgets);
+    expect(seen.length, 2);
   });
 
-  test('开关默认关闭，在本机按服务器和账号记忆', () async {
+  test('开关默认开启，在本机按服务器和账号记忆', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     ProviderContainer account(String server, String user) {
@@ -369,11 +369,11 @@ void main() {
     }
 
     final c = account('s', 'a');
-    expect(c.read(onlineBrowserProvider).direct, isFalse);
-    await c.read(directBrowsingProvider.notifier).setEnabled(true);
     expect(c.read(onlineBrowserProvider).direct, isTrue);
-    expect(account('s', 'a').read(directBrowsingProvider), isTrue);
-    expect(account('s', 'b').read(directBrowsingProvider), isFalse);
-    expect(account('t', 'a').read(directBrowsingProvider), isFalse);
+    await c.read(directBrowsingProvider.notifier).setEnabled(false);
+    expect(c.read(onlineBrowserProvider).direct, isFalse);
+    expect(account('s', 'a').read(directBrowsingProvider), isFalse);
+    expect(account('s', 'b').read(directBrowsingProvider), isTrue);
+    expect(account('t', 'a').read(directBrowsingProvider), isTrue);
   });
 }

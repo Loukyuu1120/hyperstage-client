@@ -20,10 +20,29 @@ import Accelerate
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "StagePiP") {
       pip = StagePiP(registrar.messenger())
       hdr = NativeHDR(registrar.messenger())
+      registrar.register(StageRouteFactory(), withId: "hyperstage/route")
     }
   }
 }
 
+
+private final class StageRouteFactory: NSObject, FlutterPlatformViewFactory {
+  func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
+    StageRoutePicker(frame: frame)
+  }
+}
+
+private final class StageRoutePicker: NSObject, FlutterPlatformView {
+  private let picker: AVRoutePickerView
+  init(frame: CGRect) {
+    picker = AVRoutePickerView(frame: frame)
+    super.init()
+    picker.tintColor = .white
+    picker.activeTintColor = .systemBlue
+    picker.accessibilityLabel = "选择播放设备"
+  }
+  func view() -> UIView { picker }
+}
 
 private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
   private let channel: FlutterMethodChannel
