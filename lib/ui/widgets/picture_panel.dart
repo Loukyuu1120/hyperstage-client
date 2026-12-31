@@ -16,8 +16,9 @@ typedef PictureSettings = ({PictureMode mode, double zoom});
 const defaultPicture = (mode: PictureMode.original, zoom: 1.0);
 
 class PicturePanel extends StatefulWidget {
-  const PicturePanel(this.initial, this.onChanged, {super.key, this.color});
+  const PicturePanel(this.initial, this.onChanged, {super.key, this.color, this.allowNative = true});
 
+  final bool allowNative;
   final VideoColor? color;
   final PictureSettings initial;
   final ValueChanged<PictureSettings> onChanged;
@@ -115,15 +116,17 @@ class _PicturePanelState extends State<PicturePanel> {
                   return Column(
                     children: [
                       Text(info.join(' · '), style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                      TextButton.icon(
-                        onPressed: () => Navigator.pop(context, true),
-                        icon: const Icon(Icons.hdr_on, color: accent),
-                        label: const Text('原生全屏播放 · HDR / Dolby Vision', style: TextStyle(color: accent)),
-                      ),
-                      const Text(
-                        '使用系统控件，暂停弹幕和外挂字幕。色彩映射仅用于兼容模式。',
-                        style: TextStyle(color: Colors.white60, fontSize: 12),
-                      ),
+                      if (widget.allowNative) ...[
+                        TextButton.icon(
+                          onPressed: () => Navigator.pop(context, true),
+                          icon: const Icon(Icons.hdr_on, color: accent),
+                          label: const Text('原生全屏播放 · HDR / Dolby Vision', style: TextStyle(color: accent)),
+                        ),
+                        const Text(
+                          '使用系统控件，暂停弹幕和外挂字幕。色彩映射仅用于兼容模式。',
+                          style: TextStyle(color: Colors.white60, fontSize: 12),
+                        ),
+                      ],
                       if (signal.hdr)
                         Wrap(
                           alignment: WrapAlignment.center,

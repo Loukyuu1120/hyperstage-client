@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/models.dart';
+import '../../api/media_marks.dart';
 import '../../state/session.dart';
 
 /// 带鉴权头的网络图片。打不开时自动重试一次，还不行就显示片名（和网页端一样）。
@@ -164,6 +165,8 @@ class PosterCard extends ConsumerWidget {
     final c = ref.watch(clientProvider);
     final pct = item.progress;
     final score = item.communityRating;
+    final episode = item.episodeMark;
+    final specs = item.marks.take(2).join(' · ');
     final image = wide
         ? (item.type == 'Episode' && item.primaryTag != null
               ? c?.posterFor(item, maxWidth: 640)
@@ -187,6 +190,38 @@ class PosterCard extends ConsumerWidget {
                   fit: StackFit.expand,
                   children: [
                     NetImage(image, fallbackTitle: wide ? null : item.displayName),
+                    if (episode.isNotEmpty || specs.isNotEmpty)
+                      Positioned(
+                        left: 5,
+                        right: item.played || (item.unplayedCount ?? 0) > 0 ? 32 : 5,
+                        top: 6,
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: const Color(0xdc151925),
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                child: Text(
+                                  [
+                                    if (episode.isNotEmpty) episode,
+                                    if (specs.isNotEmpty && (wide || episode.isEmpty)) specs,
+                                  ].join('   '),
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     if (wide && item.isPlayable)
                       Center(
                         child: IconButton(

@@ -16,7 +16,7 @@ class DirectBrowsing extends Notifier<bool> {
   @override
   bool build() {
     if (ref.watch(sessionProvider) == null) return false;
-    return ref.watch(preferencesProvider).getBool(_key) ?? false;
+    return ref.watch(preferencesProvider).getBool(_key) ?? true;
   }
 
   Future<void> setEnabled(bool enabled) async {

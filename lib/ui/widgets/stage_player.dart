@@ -7,6 +7,8 @@ import 'package:screen_brightness/screen_brightness.dart';
 
 import 'comments.dart';
 import 'picture_panel.dart';
+import 'playback_stats.dart';
+import 'media_marks.dart';
 import '../../state/video_color.dart';
 import 'playback_host.dart';
 import 'episode_panel.dart';
@@ -39,6 +41,13 @@ class StagePlayerView extends StatefulWidget {
     required this.color,
     required this.title,
     required this.onClose,
+    this.sourceMarksHint = const [],
+    this.routeMark,
+    this.disc = false,
+    this.offset = Duration.zero,
+    this.fullDuration,
+    this.seekDisc,
+    this.discAudio,
     this.onPrev,
     this.searchName,
     this.episodeNumber,
@@ -51,6 +60,13 @@ class StagePlayerView extends StatefulWidget {
     this.external = const [],
   });
 
+  final List<String> sourceMarksHint;
+  final String? routeMark;
+  final bool disc;
+  final Duration offset;
+  final Duration? fullDuration;
+  final ValueChanged<Duration>? seekDisc;
+  final List<PlayerMenuItem>? discAudio;
   final Player player;
   final VideoController controller;
   final VideoColor color;
@@ -83,11 +99,23 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   bool _landscape = true;
   Timer? _hide;
   Duration? _dragging;
-  String _info = '';
+  PlaybackStats _info = (marks: const [], details: '', speed: '');
+  bool _capturing = false;
+  bool _reading = false;
   Timer? _infoTimer;
   final _subs = <StreamSubscription<dynamic>>[];
 
   Player get p => widget.player;
+  Duration get _position => widget.offset + p.state.position;
+  Duration get _duration => widget.fullDuration ?? p.state.duration;
+  void _seek(Duration target) {
+    if (widget.seekDisc != null) {
+      widget.seekDisc!(target);
+    } else {
+      p.seek(target);
+    }
+  }
+
   List<Comment> _comments = [];
   bool _showComments = false;
   double _brightness = .5;
@@ -287,7 +315,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   }
 
   void _horizontal(DragUpdateDetails d) {
-    final total = p.state.duration.inMilliseconds;
+    final total = _duration.inMilliseconds;
     if (total <= 0) return;
     _distance += d.delta.dx;
     final delta = (_distance / context.size!.width * total.clamp(0, 120000)).round();
@@ -335,6 +363,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     );
     _subs.add(p.stream.buffering.listen((_) => mounted ? setState(() {}) : null));
     _subs.add(p.stream.rate.listen((_) => mounted ? setState(() {}) : null));
+    _readInfo();
     _infoTimer = Timer.periodic(const Duration(seconds: 2), (_) => _readInfo());
     _bumpHide();
   }
@@ -351,34 +380,142 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     super.dispose();
   }
 
-  /// 从 mpv 读当前的解码信息，显示成 HW HEVC 1080P 24FPS 2054kbps。
   Future<void> _readInfo() async {
     final native = p.platform;
-    if (native is! NativePlayer || !mounted) return;
-    Future<String> prop(String k) => native.getProperty(k).catchError((_) => '');
-    final r = await Future.wait([
-      prop('hwdec-current'),
-      prop('video-codec-name'),
-      prop('video-params/h'),
-      prop('container-fps'),
-      prop('video-bitrate'),
+    if (native is! NativePlayer || !mounted || !_shown || _locked || _reading) return;
+    _reading = true;
+    try {
+      const keys = [
+        'hwdec-current',
+        'video-codec-name',
+        'video-params/w',
+        'video-params/h',
+        'container-fps',
+        'video-bitrate',
+        'cache-speed',
+        'current-tracks/audio/codec',
+        'current-tracks/audio/title',
+        'audio-codec',
+        'audio-params/channel-count',
+      ];
+      final values = await Future.wait([for (final key in keys) native.getProperty(key).catchError((_) => '')]);
+      if (!mounted) return;
+      final episode = widget.episodeNumber;
+      final info = playbackStats(
+        Map.fromIterables(keys, values),
+        widget.color.signal,
+        hints: widget.sourceMarksHint,
+        route: widget.routeMark,
+        episode: episode == null
+            ? null
+            : widget.seasonNumber == null
+            ? 'E$episode'
+            : 'S${widget.seasonNumber}E$episode',
+      );
+      setState(() => _info = info);
+    } finally {
+      _reading = false;
+    }
+  }
+
+  Future<void> _capture() async {
+    if (_capturing) return;
+    _capturing = true;
+    _hide?.cancel();
+    try {
+      final time = _fmt(_position).replaceAll(':', '-');
+      final bytes = await p.screenshot(format: 'image/png');
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        _message('当前视频无法截帧');
+        return;
+      }
+      final file = await FilePicker.saveFile(
+        fileName: 'HyperStage-$time.png',
+        bytes: bytes,
+        mimeType: 'image/png',
+        dialogTitle: '保存视频截图',
+      );
+      if (mounted && file != null) _message('截图已保存');
+    } catch (_) {
+      if (mounted) _message('截帧或保存失败，请在视频出画后重试');
+    } finally {
+      _capturing = false;
+      if (mounted) _bumpHide();
+    }
+  }
+
+  void _sleep() {
+    final session = widget.color.nativePlayback;
+    final until = session.sleepUntil;
+    void choose(int? minutes) {
+      session.setSleep(p, minutes == null ? null : Duration(minutes: minutes));
+      setState(() {});
+      _message(minutes == null ? '已取消定时暂停' : '$minutes 分钟后暂停');
+    }
+
+    _sheet(until == null ? '定时暂停' : '定时暂停 · ${_clock(until)}', [
+      if (until != null) PlayerMenuItem('取消定时', false, () => choose(null)),
+      for (final m in [15, 30, 45, 60, 90]) PlayerMenuItem('$m 分钟', false, () => choose(m)),
     ]);
-    if (!mounted) return;
-    final hw = r[0].isNotEmpty && r[0] != 'no' ? 'HW' : 'SW';
-    final codec = r[1].toUpperCase().replaceAll('H264', 'H.264');
-    final h = int.tryParse(r[2]) ?? 0;
-    final fps = double.tryParse(r[3]);
-    final kbps = (double.tryParse(r[4]) ?? 0) / 1000;
-    final parts = [
-      if (widget.color.signal.label.isNotEmpty) widget.color.signal.label,
-      if (codec.isNotEmpty) hw,
-      if (codec.isNotEmpty) codec,
-      if (h > 0) '${h}P',
-      if (fps != null && fps > 0) '${fps.round()}FPS',
-      if (kbps > 0) '${kbps.round()}kbps',
-    ];
-    final s = parts.join('  ');
-    if (s != _info) setState(() => _info = s);
+  }
+
+  String _clock(DateTime time) => '${time.hour.toString().padLeft(2, "0")}:${time.minute.toString().padLeft(2, "0")}';
+
+  void _jump(int seconds) {
+    if (_duration <= Duration.zero) return;
+    _seek(jumpPlayback(_position, _duration, seconds));
+  }
+
+  Future<void> _showStats() async {
+    _hide?.cancel();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xf21a1a20),
+      builder: (c) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+              ),
+              MediaMarks(_info.marks),
+              const SizedBox(height: 14),
+              Text(
+                _info.details.isEmpty ? '等待视频参数…' : _info.details,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white),
+              ),
+              if (_info.speed.isNotEmpty) Text('读取速度  ${_info.speed}', style: const TextStyle(color: Colors.white70)),
+              if (widget.color.signal.hdr)
+                const Text(
+                  '徽标表示片源信号，实际输出取决于播放模式和设备',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: Colors.white60),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (mounted) _bumpHide();
+  }
+
+  void _more() {
+    final until = widget.color.nativePlayback.sleepUntil;
+    _sheet('播放选项', [
+      PlayerMenuItem('播放信息', false, _showStats),
+      PlayerMenuItem('保存原画截图', false, _capture),
+      PlayerMenuItem(until == null ? '定时暂停' : '定时暂停 · ${_clock(until)}', until != null, _sleep),
+      PlayerMenuItem('后退 10 秒', false, () => _jump(-10)),
+      PlayerMenuItem('快进 10 秒', false, () => _jump(10)),
+      if (widget.moreItems != null && widget.moreItems!.length > 1)
+        PlayerMenuItem(widget.moreTitle, false, () => _sheet(widget.moreTitle, widget.moreItems!)),
+    ]);
   }
 
   void _bumpHide() {
@@ -390,7 +527,10 @@ class _StagePlayerViewState extends State<StagePlayerView> {
 
   void _toggle() {
     setState(() => _shown = !_shown);
-    if (_shown) _bumpHide();
+    if (_shown) {
+      _readInfo();
+      _bumpHide();
+    }
   }
 
   void _rotate() {
@@ -447,6 +587,10 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   }
 
   void _audio() {
+    if (widget.discAudio?.isNotEmpty == true) {
+      _sheet('原盘音轨', widget.discAudio!);
+      return;
+    }
     final list = p.state.tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').toList();
     final cur = p.state.track.audio.id;
     _sheet('音轨', [
@@ -494,9 +638,14 @@ class _StagePlayerViewState extends State<StagePlayerView> {
       barrierColor: Colors.transparent,
       backgroundColor: const Color(0xED17171E),
       constraints: const BoxConstraints(maxWidth: 480),
-      builder: (_) => PicturePanel(_picture, (value) {
-        if (mounted) setState(() => _picture = value);
-      }, color: widget.color),
+      builder: (_) => PicturePanel(
+        _picture,
+        (value) {
+          if (mounted) setState(() => _picture = value);
+        },
+        color: widget.color,
+        allowNative: !widget.disc,
+      ),
     );
     if (native == true && mounted) {
       final signal = widget.color.signal;
@@ -566,7 +715,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
               ),
             ),
           ),
-        if (!compact && _showComments) CommentLayer(p, _comments),
+        if (!compact && _showComments) CommentLayer(p, _comments, offset: widget.offset),
         IgnorePointer(
           child: AnimatedPadding(
             duration: const Duration(milliseconds: 180),
@@ -574,7 +723,10 @@ class _StagePlayerViewState extends State<StagePlayerView> {
               compact ? 4 : 16,
               0,
               compact ? 4 : 16,
-              compact ? 5 : MediaQuery.paddingOf(context).bottom + (_shown && !_locked ? 110 : 20),
+              compact
+                  ? 5
+                  : MediaQuery.paddingOf(context).bottom +
+                        (_shown && !_locked ? (MediaQuery.sizeOf(context).height > 400 ? 184 : 142) : 20),
             ),
             child: SubtitleView(
               controller: widget.controller,
@@ -641,14 +793,14 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                 ? null
                 : (_) {
                     _hide?.cancel();
-                    _origin = p.state.position.inMilliseconds;
+                    _origin = _position.inMilliseconds;
                     _distance = 0;
                   },
             onHorizontalDragUpdate: _locked ? null : _horizontal,
             onHorizontalDragEnd: _locked
                 ? null
                 : (_) {
-                    if (_dragging != null) p.seek(_dragging!);
+                    if (_dragging != null) _seek(_dragging!);
                     _finish();
                   },
             onHorizontalDragCancel: _locked
@@ -713,26 +865,81 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   );
 
   Widget _controls(bool playing) {
+    final size = MediaQuery.sizeOf(context);
+    final safe = MediaQuery.paddingOf(context);
+    final available = size.width - safe.horizontal - 16;
+    final wide = available >= 550;
+    final statusRow = size.height - safe.vertical >= 290;
+    final roomy = available >= 364;
+    final stacked = !wide && size.height - safe.vertical >= 285;
+    final until = widget.color.nativePlayback.sleepUntil;
+    final stats = PlaybackBadgeBar(_info, onTap: _showStats);
     return SizedBox.expand(
       child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Column(
             children: [
-              // 顶栏
+              if (statusRow)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+                  child: Row(
+                    children: [
+                      Text(
+                        _clock(DateTime.now()),
+                        style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                      if (wide && _info.speed.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: Text(_info.speed, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                        ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Text(
+                            widget.title,
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                      if (until != null)
+                        Text('${_clock(until)} 暂停', style: const TextStyle(color: Colors.white, fontSize: 12))
+                      else
+                        const SizedBox(width: 38),
+                    ],
+                  ),
+                ),
               Row(
                 children: [
                   _icon(Icons.close, widget.onClose, tip: '关闭'),
+                  if (Platform.isIOS && available >= 310)
+                    const SizedBox.square(dimension: 44, child: UiKitView(viewType: 'hyperstage/route')),
                   _icon(Icons.screen_rotation, _rotate, tip: '转屏'),
-                  Expanded(
-                    child: Text(
-                      widget.title,
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Colors.white, fontSize: 15),
+                  if (statusRow)
+                    const Spacer()
+                  else
+                    Expanded(
+                      child: Text(
+                        widget.title,
+                        maxLines: 1,
+                        textAlign: TextAlign.center,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white, fontSize: 14),
+                      ),
                     ),
-                  ),
+                  if (wide) ...[
+                    _icon(Icons.photo_camera_outlined, _capture, tip: '保存原画截图', size: 23),
+                    _icon(
+                      until == null ? Icons.timer_outlined : Icons.timer,
+                      _sleep,
+                      tip: until == null ? '定时暂停' : '${_clock(until)} 暂停',
+                      size: 23,
+                    ),
+                  ],
                   if (PlaybackMode.of(context) != null) ...[
                     _icon(Icons.picture_in_picture_alt, () {
                       ScaffoldMessenger.of(context).clearSnackBars();
@@ -755,31 +962,34 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                 ],
               ),
               const Spacer(),
-              // 信息行和右侧按钮
+              if (stacked)
+                SizedBox(
+                  height: 36,
+                  child: Align(alignment: Alignment.centerLeft, child: stats),
+                ),
               Row(
                 children: [
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _info,
-                      maxLines: 1,
-                      style: const TextStyle(color: Colors.white70, fontSize: 13, letterSpacing: .5),
-                    ),
-                  ),
+                  if (!stacked)
+                    Expanded(child: stats)
+                  else ...[
+                    if (available >= 344) _icon(Icons.photo_camera_outlined, _capture, tip: '保存原画截图', size: 23),
+                    if (available >= 300)
+                      _icon(until == null ? Icons.timer_outlined : Icons.timer, _sleep, tip: '定时暂停', size: 23),
+                    const Spacer(),
+                  ],
                   _icon(Icons.aspect_ratio, _adjustPicture, tip: '画面'),
-                  _icon(_showComments ? Icons.chat_bubble : Icons.chat_bubble_outline, _commentsMenu, tip: '弹幕'),
                   _icon(Icons.graphic_eq, _audio, tip: '音轨'),
                   _icon(Icons.subtitles_outlined, _subtitle, tip: '字幕'),
-                  if (widget.moreItems != null && widget.moreItems!.length > 1)
-                    _icon(Icons.more_horiz, () => _sheet(widget.moreTitle, widget.moreItems!), tip: '更多'),
+                  _icon(_showComments ? Icons.chat_bubble : Icons.chat_bubble_outline, _commentsMenu, tip: '弹幕'),
+                  _icon(Icons.more_horiz, _more, tip: '更多'),
                 ],
               ),
               // 进度条
               StreamBuilder<Duration>(
                 stream: p.stream.position,
                 builder: (_, _) {
-                  final dur = p.state.duration;
-                  final pos = _dragging ?? p.state.position;
+                  final dur = _duration;
+                  final pos = _dragging ?? _position;
                   final max = dur.inMilliseconds.toDouble();
                   return Row(
                     children: [
@@ -795,7 +1005,8 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                         child: SliderTheme(
                           data: SliderTheme.of(context).copyWith(
                             trackHeight: 3,
-                            activeTrackColor: const Color(0xFFB4A6FF),
+                            activeTrackColor: Colors.white,
+                            secondaryActiveTrackColor: Colors.white54,
                             inactiveTrackColor: Colors.white24,
                             thumbColor: Colors.white,
                             overlayShape: SliderComponentShape.noOverlay,
@@ -804,12 +1015,15 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                           child: Slider(
                             value: max <= 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
                             max: max <= 0 ? 1 : max,
+                            secondaryTrackValue: max <= 0
+                                ? null
+                                : (p.state.buffer + widget.offset).inMilliseconds.clamp(0, max).toDouble(),
                             onChangeStart: (_) => _hide?.cancel(),
                             onChanged: max <= 0
                                 ? null
                                 : (v) => setState(() => _dragging = Duration(milliseconds: v.round())),
                             onChangeEnd: (v) {
-                              p.seek(Duration(milliseconds: v.round()));
+                              _seek(Duration(milliseconds: v.round()));
                               setState(() => _dragging = null);
                               _bumpHide();
                             },
@@ -833,6 +1047,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                 children: [
                   _icon(Icons.lock_open, () => setState(() => _locked = true), tip: '锁定'),
                   const Spacer(),
+                  if (roomy) _icon(Icons.replay_10_rounded, () => _jump(-10), tip: '后退 10 秒'),
                   _icon(Icons.skip_previous, widget.onPrev, tip: '上一集', size: 34),
                   const SizedBox(width: 4),
                   _icon(
@@ -843,6 +1058,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                   ),
                   const SizedBox(width: 4),
                   _icon(Icons.skip_next, widget.onNext, tip: '下一集', size: 34),
+                  if (roomy) _icon(Icons.forward_10_rounded, () => _jump(10), tip: '快进 10 秒'),
                   const Spacer(),
                   if (widget.episodes != null && widget.episodes!.length > 1)
                     _icon(

@@ -21,7 +21,8 @@ List<Comment> parseComments(String xml) {
 }
 
 class CommentLayer extends StatefulWidget {
-  const CommentLayer(this.player, this.comments, {super.key});
+  const CommentLayer(this.player, this.comments, {super.key, this.offset = Duration.zero});
+  final Duration offset;
   final Player player;
   final List<Comment> comments;
   @override
@@ -45,13 +46,16 @@ class _CommentLayerState extends State<CommentLayer> with SingleTickerProviderSt
       clock.stop();
     }
     return IgnorePointer(
-      child: RepaintBoundary(child: CustomPaint(painter: _Comments(widget.player, widget.comments, clock))),
+      child: RepaintBoundary(
+        child: CustomPaint(painter: _Comments(widget.player, widget.comments, widget.offset, clock)),
+      ),
     );
   }
 }
 
 class _Comments extends CustomPainter {
-  _Comments(this.player, this.items, AnimationController clock) : super(repaint: clock);
+  _Comments(this.player, this.items, this.offset, AnimationController clock) : super(repaint: clock);
+  final Duration offset;
   final Player player;
   final List<Comment> items;
   final elapsed = Stopwatch();
@@ -59,7 +63,7 @@ class _Comments extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final state = player.state;
-    final pos = state.position.inMilliseconds;
+    final pos = (state.position + offset).inMilliseconds;
     if (last != pos) {
       last = pos;
       elapsed
@@ -106,4 +110,3 @@ class _Comments extends CustomPainter {
   @override
   bool shouldRepaint(_Comments old) => true;
 }
-

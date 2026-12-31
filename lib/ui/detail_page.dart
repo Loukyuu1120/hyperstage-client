@@ -7,15 +7,8 @@ import '../state/session.dart';
 import 'widgets/common.dart';
 import 'widgets/glass.dart';
 
-const _ratingNames = {
-  'imdb': 'IMDb',
-  'tmdb': 'TMDB',
-  'trakt': 'Trakt',
-  'tomato': '烂番茄',
-  'popcorn': '爆米花',
-  'letterboxd': 'Letterboxd',
-  'metacritic': 'Metacritic',
-};
+import '../api/media_marks.dart';
+import 'widgets/media_marks.dart';
 
 /// 详情页：电影、剧集、季、单集通用。
 class DetailPage extends ConsumerWidget {
@@ -92,7 +85,9 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
     final fav = _favorite ?? it.favorite;
     final series = it.type == 'Series';
     final movie = it.type == 'Movie';
-    final ratings = movie || series ? ref.watch(ratingsProvider(it.id)).value : null;
+    final ratingId = it.ratingId;
+    final scores = ratingId == null || ratingId.isEmpty ? null : ref.watch(ratingsProvider(ratingId));
+    final ratings = scores?.value;
     final similar = movie || series ? ref.watch(similarProvider(it.id)).value : null;
     final people = (it.raw['People'] as List? ?? const []).whereType<Map>().toList();
     final studios = (it.raw['Studios'] as List? ?? const [])
@@ -100,11 +95,13 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
         .map((s) => s['Name'])
         .whereType<String>()
         .toList();
-    final streams = (it.raw['MediaStreams'] as List? ?? const []).whereType<Map>().toList();
+    final streams = it.tracks;
     final logo = it.imageTags['Logo'] ?? it.raw['ParentLogoImageTag'];
     final logoId = it.imageTags['Logo'] != null ? it.id : it.raw['ParentLogoItemId'] as String?;
     final meta = [
-      if (it.communityRating != null) '★ ${it.communityRating!.toStringAsFixed(1)}',
+      if (it.communityRating != null &&
+          !(ratings?.any((r) => r.source == 'tmdb' && r.score == it.communityRating!.toStringAsFixed(1)) ?? false))
+        '★ ${it.communityRating!.toStringAsFixed(1)}',
       if (it.year != null) '${it.year}',
       if ((it.runTimeTicks ?? 0) > 0 && !series) formatTicks(it.runTimeTicks!),
       if (it.officialRating?.isNotEmpty == true) it.officialRating!,
@@ -180,21 +177,36 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
                     style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
                   ),
                 ),
+              MediaMarks(it.marks),
               if (ratings != null && ratings.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(top: 10),
+                  padding: const EdgeInsets.only(top: 12),
                   child: Wrap(
-                    spacing: 9,
-                    runSpacing: 5,
+                    spacing: 13,
+                    runSpacing: 7,
                     alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      for (final r in ratings)
-                        Text(
-                          '${_ratingNames[r.source] ?? r.source}  ${r.score}',
-                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
-                        ),
+                      if (ratingId != it.id) const Text('整剧评分', style: TextStyle(fontSize: 12)),
+                      for (final r in ratings) RatingMark(r),
                     ],
                   ),
+                )
+              else if (scores?.hasError == true)
+                TextButton.icon(
+                  onPressed: () => ref.invalidate(ratingsProvider(ratingId!)),
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('评分加载失败，重试'),
+                )
+              else if (scores?.isLoading == true)
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text('正在加载评分…', style: TextStyle(fontSize: 12)),
+                )
+              else if (scores != null && it.communityRating == null)
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text('暂无评分', style: TextStyle(fontSize: 12)),
                 ),
               if (it.isPlayable)
                 Padding(
@@ -311,6 +323,20 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Wrap(spacing: 8, children: [for (final name in studios) Chip(label: Text(name))]),
           ),
+        ],
+        if (it.sources.length > 1) ...[
+          const SectionTitle('版本规格'),
+          for (final source in it.sources)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(source['Name']?.toString() ?? '播放资源', maxLines: 2, overflow: TextOverflow.ellipsis),
+                  MediaMarks(sourceMarks(source)),
+                ],
+              ),
+            ),
         ],
         if (streams.isNotEmpty) ...[
           const SectionTitle('媒体信息'),
@@ -547,6 +573,7 @@ class _EpisodeStripState extends State<_EpisodeStrip> {
             ),
           ),
         ),
+        MediaMarks(items[_index].marks),
         if (items[_index].overview?.isNotEmpty == true)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 18),

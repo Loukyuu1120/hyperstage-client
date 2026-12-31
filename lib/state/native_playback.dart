@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -8,8 +10,30 @@ class NativePlayback {
   Duration? position;
   bool playing = false;
   bool _closed = false;
+  bool _sleepExpired = false;
+  Timer? _sleep;
+  DateTime? sleepUntil;
+
+  // 与播放器同生命周期，换集和切换小窗不会重新计时。
+  void setSleep(Player player, Duration? delay) {
+    _sleep?.cancel();
+    _sleepExpired = false;
+    sleepUntil = delay == null ? null : DateTime.now().add(delay);
+    if (delay == null) return;
+    _sleep = Timer(delay, () {
+      if (_closed) return;
+      sleepUntil = null;
+      if (_owner == this) {
+        _sleepExpired = true;
+        channel.invokeMethod<void>('close').catchError((_) {});
+      } else {
+        player.pause().catchError((_) {});
+      }
+    });
+  }
 
   void dispose() {
+    _sleep?.cancel();
     _closed = true;
     if (_owner == this) channel.invokeMethod<void>('close').catchError((_) {});
   }
@@ -26,6 +50,7 @@ class NativePlayback {
     var ended = false;
     final backend = player.platform;
     String? videoTrack;
+    _sleepExpired = false;
     _owner = this;
     position = start;
     playing = resume;
@@ -48,7 +73,7 @@ class NativePlayback {
           await backend.setProperty('vid', 'no');
         }
       }
-      if (_closed) return null;
+      if (_closed || _sleepExpired) return null;
       final result = await channel.invokeMapMethod<String, dynamic>('play', {
         'url': media.uri,
         'ms': start.inMilliseconds,
@@ -81,9 +106,9 @@ class NativePlayback {
           } else if (!_closed && last != null && last != start) {
             await player.seek(last);
           }
-          if (!_closed && !ended && resume) await player.play();
+          if (!_closed && !ended && !_sleepExpired && resume) await player.play();
         } catch (_) {
-          if (!_closed && !ended && resume) await player.play().catchError((_) {});
+          if (!_closed && !ended && !_sleepExpired && resume) await player.play().catchError((_) {});
         }
       }
       position = null;

@@ -1,0 +1,139 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hyperstage/api/bluray.dart';
+import 'package:hyperstage/api/client.dart';
+import 'package:hyperstage/api/iso_stream.dart';
+import 'package:hyperstage/api/models.dart';
+
+// 用真实扇区布局构造小型 UDF，正片分布在两个不相邻的物理区间。
+Uint8List fixture() {
+  final bytes = Uint8List(1024 * sector);
+  final b = ByteData.sublistView(bytes);
+  void u16(int block, int pos, int n) => b.setUint16(block * sector + pos, n, Endian.little);
+  void u32(int block, int pos, int n) => b.setUint32(block * sector + pos, n, Endian.little);
+  void text(int block, int pos, String s) => bytes.setAll(block * sector + pos, s.codeUnits);
+  u16(256, 0, 2);
+  u32(256, 16, 3 * sector);
+  u32(256, 20, 257);
+  u16(257, 0, 5);
+  u32(257, 188, 320);
+  u16(258, 0, 6);
+  u32(258, 212, sector);
+  u32(258, 268, 2);
+  bytes[258 * sector + 440] = 1;
+  bytes[258 * sector + 441] = 6;
+  bytes[258 * sector + 446] = 2;
+  bytes[258 * sector + 447] = 64;
+  text(258, 451, '*UDF Metadata Partition');
+  u32(258, 486, 1);
+  u16(258, 256, 1);
+  void file(int block, int length, int loc) {
+    u16(block, 0, 261);
+    u32(block, 56, length);
+    u32(block, 172, 8);
+    u32(block, 176, length);
+    u32(block, 180, loc);
+  }
+
+  file(321, 16 * sector, 80);
+  u16(400, 0, 256);
+  u32(400, 404, 1);
+  u16(400, 408, 1);
+  void folder(int index, String name) {
+    file(400 + index, 64, index + 6);
+    final p = 406 + index;
+    u16(p, 0, 257);
+    bytes[p * sector + 19] = name.length + 1;
+    u32(p, 24, index + 1);
+    u16(p, 28, 1);
+    bytes[p * sector + 38] = 8;
+    text(p, 39, name);
+  }
+
+  folder(1, 'BDMV');
+  folder(2, 'STREAM');
+  folder(3, '00001.m2ts');
+  file(404, 3840, 300);
+  u16(404, 34, 1);
+  u32(404, 172, 32);
+  u32(404, 176, 1920);
+  u32(404, 192, 1920);
+  u32(404, 196, 500);
+  for (final p in [620, 820]) {
+    for (int i = 0; i < 10; i++) {
+      bytes[p * sector + i * 192 + 4] = 0x47;
+    }
+  }
+  bytes[620 * sector + 1919] = 55;
+  bytes[820 * sector] = 66;
+  return bytes;
+}
+
+void main() {
+  test('ISO 识别和兼容 URL 保留版本、会话和秒级进度', () {
+    final c = HyperStageClient(baseUrl: 'http://localhost:8098', deviceId: 'device', deviceName: 'test', token: 'a+b');
+    expect(MediaSource({'Container': 'ISO'}).isIso, isTrue);
+    expect(MediaSource({'VideoType': 'Iso'}).isIso, isTrue);
+    expect(MediaSource({'Path': 'a.ISO?x=1'}).isIso, isTrue);
+    expect(MediaSource({'Container': 'mkv'}).isIso, isFalse);
+    final url = Uri.parse(c.isoUrl('item', 'version', 's', const Duration(milliseconds: 12345), audioId: 0));
+    expect(url.path, '/HyperStage/Iso/item/stream.mp4');
+    expect(url.queryParameters, containsPair('Start', '12.345'));
+    expect(url.queryParameters, containsPair('AudioId', '0'));
+    expect(url.queryParameters, containsPair('api_key', 'a+b'));
+    expect(url.queryParameters, containsPair('MediaSourceId', 'version'));
+    expect(url.queryParameters, containsPair('PlaySessionId', 's'));
+  });
+  test('115 跳转后按 Range 读取 UDF 元数据分区，跨片段拖动和尾部探测', () async {
+    final data = fixture();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final requests = <HttpRequest>[];
+    server.listen((req) async {
+      requests.add(req);
+      if (req.uri.path == '/entry') {
+        await req.response.redirect(Uri.parse('/cdn'));
+        return;
+      }
+      final pair = req.headers.value('range')!.substring(6).split('-').map(int.parse).toList();
+      req.response.statusCode = 206;
+      req.response.headers.set('content-range', 'bytes ${pair.first}-${pair.last}/${data.length}');
+      req.response.add(data.sublist(pair.first, pair.last + 1));
+      await req.response.close();
+    });
+    final stream = IsoStream(Uri.parse('http://127.0.0.1:${server.port}/entry?api_key=test'));
+    addTearDown(stream.close);
+    final uri = await stream.open();
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final head = await (await client.headUrl(uri)).close();
+    expect(head.contentLength, 3840);
+    await head.drain<void>();
+    Future<List<int>> range(String value, int status) async {
+      final req = await client.getUrl(uri);
+      req.headers.set('range', value);
+      final r = await req.close();
+      expect(r.statusCode, status);
+      return r.fold<List<int>>([], (a, b) => a..addAll(b));
+    }
+
+    expect(await range('bytes=1919-1920', 206), [55, 66]);
+    expect((await range('bytes=-10', 206)).length, 10);
+    await range('bytes=4000-', 416);
+    expect(requests.where((e) => e.uri.path == '/entry').length, 1);
+    for (final r in requests) {
+      expect(r.headers.value('User-Agent'), userAgent);
+      expect(r.headers.value('X-Emby-Token'), isNull);
+      if (r.uri.path == '/cdn') expect(r.uri.query, isEmpty);
+    }
+  });
+  test('忽略 Range 的直链不下载整个镜像', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((r) => r.response.close());
+    final s = IsoStream(Uri.parse('http://127.0.0.1:${server.port}/'));
+    await expectLater(s.open(), throwsFormatException);
+  });
+}

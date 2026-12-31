@@ -115,6 +115,9 @@ class MediaSource {
   String get id => raw['Id'] as String? ?? '';
   String get name => raw['Name'] as String? ?? '';
   String? get container => raw['Container'] as String?;
+  bool get isIso => container?.toLowerCase() == 'iso' ||
+      raw['VideoType']?.toString().toLowerCase() == 'iso' ||
+      RegExp(r'\.iso(?:[?#]|$)', caseSensitive: false).hasMatch(raw['Path']?.toString() ?? '');
   String? get directStreamUrl => raw['DirectStreamUrl'] as String?;
   String? get transcodingUrl => raw['TranscodingUrl'] as String?;
   List<Map<String, dynamic>> get streams =>

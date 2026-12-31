@@ -7,25 +7,37 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Verify and publish main IPA
+      - name: Verify and publish main APK and IPA
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          sha=a22dceb194bd83fbd5c5f233f23db79d5cd50ef2
-          id=18317096915
-          api="repos/$GH_REPO/actions/artifacts/$id"
-          test "$(gh api "$api" --jq .workflow_run.head_sha)" = "$sha"
-          gh api "$api/zip" > artifact.zip
-          echo "$(gh api "$api" --jq .digest | cut -d: -f2)  artifact.zip" | sha256sum -c
+          sha=6a43fdd52494d4ccad7d529f03207cd851307bb9
+          run=52947033859
+          test "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)" = "$sha"
+          for name in android-apk ios-ipa-unsigned; do
+            id=$(gh api "repos/$GH_REPO/actions/runs/$run/artifacts" --jq ".artifacts[] | select(.name==\"$name\") | .id")
+            api="repos/$GH_REPO/actions/artifacts/$id"
+            test "$(gh api "$api" --jq .workflow_run.head_sha)" = "$sha"
+            gh api "$api/zip" > "$name.zip"
+            echo "$(gh api "$api" --jq .digest | cut -d: -f2)  $name.zip" | sha256sum -c
+            unzip -j "$name.zip"
+          done
           file=hyperstage-unsigned.ipa
-          unzip artifact.zip "$file"
           unzip -tq "$file"
           unzip -Z1 "$file" > entries
           for f in Info.plist Runner Frameworks/App.framework/App; do
             grep -Fx "Payload/Runner.app/$f" entries
           done
-          hash=$(sha256sum "$file" | cut -d' ' -f1)
-          echo "$hash"
-          gh release create ios-preview-a22dceb "$file" --target "$sha" --prerelease --latest=false --title '放映台 iOS 原生 HDR 预览版 · a22dceb' --notes "未签名 IPA，需要自行签名安装。构建自 main 提交 $sha 。 SHA-256: $hash"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            apk="app-$abi-release.apk"
+            unzip -tq "$apk"
+            "$signer" verify "$apk"
+            unzip -Z1 "$apk" > entries
+            grep -Fx "lib/$abi/libapp.so" entries
+          done
+          sha256sum *.apk *.ipa > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create preview-6a43fdd *.apk *.ipa SHA256SUMS.txt --target "$sha" --prerelease --latest=false --title '放映台 · 原盘播放与播放器更新 · 6a43fdd' --notes "构建自 main 提交 $sha 。Android 手机优先使用 arm64-v8a，APK 使用调试签名。iOS 为未签名 IPA，需自行签名安装。"
