@@ -103,4 +103,18 @@ void main() {
     o.scope = 'library.s1.1';
     expect(o.track('subtitle'), 'off');
   });
+
+  test('手动选的版本按剧记住，可以清掉', () async {
+    SharedPreferences.setMockInitialValues({});
+    final o = PlaybackOptions(await SharedPreferences.getInstance(), 'u');
+    o.scope = 'library.s1.1';
+    expect(o.version, isNull);
+    o.version = '4K';
+    expect(o.version, '4K');
+    o.scope = 'library.s2.1';
+    expect(o.version, isNull);
+    o.scope = 'library.s1.1';
+    o.version = null;
+    expect(o.version, isNull);
+  });
 }

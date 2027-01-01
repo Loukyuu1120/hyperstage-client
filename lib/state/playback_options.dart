@@ -52,6 +52,10 @@ class PlaybackOptions {
   double get subLift => prefs.getDouble(key('subLift')) ?? 0;
   set subLift(double v) => prefs.setDouble(key('subLift'), v);
 
+  /// 上次在这部剧（scope）里手动选的版本名字（比如「4K」「1080p」）。
+  String? get version => prefs.getString(key('$scope.version'));
+  set version(String? v) => v == null ? prefs.remove(key('$scope.version')) : prefs.setString(key('$scope.version'), v);
+
   /// 上次在这部剧（scope）里选的音轨、字幕：「语言|标题」，字幕关掉记成 off。
   String? track(String kind) => prefs.getString(key('$scope.track.$kind'));
   void setTrack(String kind, String value) => prefs.setString(key('$scope.track.$kind'), value);

@@ -61,6 +61,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   String _playSessionId = '';
   String? _error;
   Timer? _progressTimer;
+
+  /// 预载的下一集：提前要好条目和播放信息，服务器收到播放信息就会先去解析网盘直链，换集时能快不少。
+  ({String id, DateTime at, Future<(BaseItem, ({String playSessionId, List<MediaSource> sources}))> data})? _preload;
   bool _started = false;
   StreamSubscription<bool>? _done;
   StreamSubscription<int?>? _videoReady;
@@ -216,6 +219,20 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   int get _epIndex => _episodes.indexWhere((e) => e.id == _itemId);
 
+  /// 离结束不到 90 秒，按播放顺序预载下一集（随机、单集循环不预载）。
+  void _maybePreload() {
+    if (_preload != null || _opening || _options.order != PlayOrder.sequential) return;
+    final i = _epIndex;
+    if (i < 0 || i + 1 >= _episodes.length) return;
+    final total = _player.state.duration;
+    if (total <= Duration.zero || total - _player.state.position > const Duration(seconds: 90)) return;
+    final id = _episodes[i + 1].id;
+    Future<(BaseItem, ({String playSessionId, List<MediaSource> sources}))> data() async =>
+        (await _client.item(id), await _client.playbackInfo(id));
+    _preload = (id: id, at: DateTime.now(), data: data());
+    _preload!.data.ignore();
+  }
+
   void _finish() {
     if (_opening || _source == null) return;
     final i = _epIndex;
@@ -257,8 +274,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       _error = null;
     });
     try {
-      final item = await _client.item(id);
-      final info = await _client.playbackInfo(id);
+      final pre = _preload;
+      _preload = null;
+      final (item, info) = pre != null && pre.id == id && DateTime.now().difference(pre.at) < const Duration(minutes: 5)
+          ? await pre.data.catchError((_) async => (await _client.item(id), await _client.playbackInfo(id)))
+          : (await _client.item(id), await _client.playbackInfo(id));
       if (info.sources.isEmpty) throw ApiError('这个条目没有可播放的片源');
       if (!mounted || request != _request) return;
       setState(() {
@@ -279,9 +299,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         if (mounted && request == _request && _itemId == id) setState(() => _segments = l);
       });
       _options.scope = 'library.${item.seriesId ?? id}.${item.seasonId ?? item.parentIndexNumber ?? 0}';
+      final remembered = _options.version;
       final selected = id == widget.itemId && widget.sourceId != null
           ? info.sources.where((source) => source.id == widget.sourceId).firstOrNull
-          : info.sources.first;
+          : (remembered == null ? null : info.sources.where((s) => s.name == remembered).firstOrNull) ??
+                info.sources.first;
       if (selected == null) throw ApiError('所选版本已不可用');
       await _open(selected, _options.start(Duration(microseconds: startTicks ~/ 10), _discDuration));
     } catch (e) {
@@ -447,6 +469,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     unawaited(_client.reportStart(_body(start)).catchError((_) {}));
     _progressTimer?.cancel();
     _progressTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _maybePreload();
       _client.reportProgress(_body(_position)).catchError((_) {});
     });
   }
@@ -603,7 +626,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                   PlayerMenuItem(
                     s.name.isEmpty ? (s.container ?? s.id) : s.name,
                     s.id == _source?.id,
-                    () => _open(s, _position),
+                    () {
+                      // 记住手动选的版本，这部剧下一集默认也用它
+                      if (s.name.isNotEmpty) _options.version = s.name;
+                      _open(s, _position);
+                    },
                   ),
               ],
               overlay: _error != null
