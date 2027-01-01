@@ -1235,8 +1235,20 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
       barrierDismissible: true,
       barrierLabel: '关闭菜单',
       barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 150),
+      transitionDuration: const Duration(milliseconds: 320),
       pageBuilder: (_, _, _) => PlayerMenu(items, title: title, left: left),
+      // 菜单从按钮那一角弹出来：缩放带一点回弹，同时淡入；收起时快一些
+      transitionBuilder: (_, animation, _, child) {
+        final t = CurvedAnimation(parent: animation, curve: Curves.easeOutBack, reverseCurve: Curves.easeInCubic);
+        return FadeTransition(
+          opacity: CurvedAnimation(parent: animation, curve: const Interval(0, .6)),
+          child: ScaleTransition(
+            scale: Tween(begin: .88, end: 1.0).animate(t),
+            alignment: left ? Alignment.topLeft : Alignment.bottomRight,
+            child: child,
+          ),
+        );
+      },
     );
     if (!mounted) return;
     _bumpHide();
@@ -1585,8 +1597,15 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
             ignoring: !_shown,
             child: AnimatedOpacity(
               opacity: _shown ? 1 : 0,
-              duration: const Duration(milliseconds: 200),
-              child: _locked ? _lockedLayer() : _controls(playing),
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut,
+              // 显示时控件从稍微放大一点的位置收回来，隐藏时轻轻散开，比单纯淡入淡出更有层次
+              child: AnimatedScale(
+                scale: _shown ? 1 : 1.03,
+                duration: const Duration(milliseconds: 280),
+                curve: Curves.easeOutCubic,
+                child: _locked ? _lockedLayer() : _controls(playing),
+              ),
             ),
           ),
           if (_resumedFrom != null && !_locked)

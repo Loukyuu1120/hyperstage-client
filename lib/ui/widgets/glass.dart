@@ -151,6 +151,40 @@ LinearGradient _pill(bool dark) => LinearGradient(
       : [Colors.black.withValues(alpha: .05), Colors.black.withValues(alpha: .09)],
 );
 
+/// 底栏的一项：选中时图标轻轻放大一下再回来
+class _NavLabel extends StatelessWidget {
+  const _NavLabel({required this.item, required this.selected, required this.scheme, this.textScale = 1.25});
+  final GlassNavItem item;
+  final bool selected;
+  final ColorScheme scheme;
+  final double textScale;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected ? scheme.onSurface : scheme.onSurfaceVariant;
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        TweenAnimationBuilder<double>(
+          key: ValueKey(selected),
+          tween: Tween(begin: selected ? .82 : 1, end: 1),
+          duration: const Duration(milliseconds: 380),
+          curve: Curves.elasticOut,
+          builder: (_, v, child) => Transform.scale(scale: v, child: child),
+          child: Icon(selected ? item.selectedIcon : item.icon, size: 24, color: color),
+        ),
+        const SizedBox(height: 2),
+        AnimatedDefaultTextStyle(
+          duration: const Duration(milliseconds: 200),
+          style: DefaultTextStyle.of(context).style
+              .merge(TextStyle(fontSize: 11, fontWeight: selected ? FontWeight.w600 : FontWeight.w400, color: color)),
+          child: Text(item.label, textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: textScale)),
+        ),
+      ],
+    );
+  }
+}
+
 class GlassNavItem {
   const GlassNavItem(this.icon, this.selectedIcon, this.label);
   final IconData icon;
@@ -180,47 +214,37 @@ class GlassNavBar extends StatelessWidget {
           padding: const EdgeInsets.all(5),
           child: SizedBox(
             height: height - 10,
-            child: Row(
+            child: Stack(
               children: [
-                for (var i = 0; i < items.length; i++)
-                  Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => onTap(i),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                        decoration: BoxDecoration(
-                          gradient: i == index ? _pill(Theme.of(context).brightness == Brightness.dark) : null,
-                          border: Border.all(
-                            color: i == index ? Colors.white.withValues(alpha: .14) : Colors.transparent,
-                            width: .8,
-                          ),
-                          borderRadius: BorderRadius.circular((height - 10) / 2),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              i == index ? items[i].selectedIcon : items[i].icon,
-                              size: 24,
-                              color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              items[i].label,
-                              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.25),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: i == index ? FontWeight.w600 : FontWeight.w400,
-                                color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
+                // 选中的小药丸在项目之间滑过去，带一点回弹
+                AnimatedAlign(
+                  alignment: Alignment(items.length <= 1 ? 0 : -1 + 2 * index / (items.length - 1), 0),
+                  duration: const Duration(milliseconds: 420),
+                  curve: Curves.easeOutBack,
+                  child: FractionallySizedBox(
+                    widthFactor: 1 / items.length,
+                    heightFactor: 1,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: _pill(Theme.of(context).brightness == Brightness.dark),
+                        border: Border.all(color: Colors.white.withValues(alpha: .14), width: .8),
+                        borderRadius: BorderRadius.circular((height - 10) / 2),
                       ),
                     ),
                   ),
+                ),
+                Row(
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      Expanded(
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onTap(i),
+                          child: _NavLabel(item: items[i], selected: i == index, scheme: scheme),
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -260,54 +284,44 @@ class GlassNavRail extends StatelessWidget {
           padding: const EdgeInsets.all(5),
           child: SizedBox(
             width: width - 10,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+            height: items.length * 68.0 - 4,
+            child: Stack(
               children: [
-                for (var i = 0; i < items.length; i++)
-                  Semantics(
-                    button: true,
-                    selected: i == index,
-                    label: items[i].label,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => onTap(i),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                        height: 64,
-                        width: double.infinity,
-                        margin: EdgeInsets.only(top: i == 0 ? 0 : 4),
-                        decoration: BoxDecoration(
-                          gradient: i == index ? _pill(Theme.of(context).brightness == Brightness.dark) : null,
-                          border: Border.all(
-                            color: i == index ? Colors.white.withValues(alpha: .14) : Colors.transparent,
-                            width: .8,
-                          ),
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              i == index ? items[i].selectedIcon : items[i].icon,
-                              size: 25,
-                              color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              items[i].label,
-                              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.2),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: i == index ? FontWeight.w600 : FontWeight.w400,
-                                color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                AnimatedPositioned(
+                  top: index * 68.0,
+                  left: 0,
+                  right: 0,
+                  height: 64,
+                  duration: const Duration(milliseconds: 420),
+                  curve: Curves.easeOutBack,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: _pill(Theme.of(context).brightness == Brightness.dark),
+                      border: Border.all(color: Colors.white.withValues(alpha: .14), width: .8),
+                      borderRadius: BorderRadius.circular(24),
                     ),
                   ),
+                ),
+                Column(
+                  children: [
+                    for (var i = 0; i < items.length; i++)
+                      Semantics(
+                        button: true,
+                        selected: i == index,
+                        label: items[i].label,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onTap(i),
+                          child: Container(
+                            height: 64,
+                            width: double.infinity,
+                            margin: EdgeInsets.only(top: i == 0 ? 0 : 4),
+                            child: _NavLabel(item: items[i], selected: i == index, scheme: scheme, textScale: 1.2),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -414,6 +428,12 @@ Future<T?> showGlassSheet<T>(BuildContext context, WidgetBuilder builder, {Glass
       elevation: 0,
       isScrollControlled: true,
       barrierColor: Colors.black38,
+      sheetAnimationStyle: const AnimationStyle(
+        duration: Duration(milliseconds: 420),
+        reverseDuration: Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      ),
       builder: (c) => SafeArea(
         minimum: const EdgeInsets.fromLTRB(10, 0, 10, 10),
         child: Glass(
