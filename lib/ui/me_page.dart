@@ -8,6 +8,7 @@ import '../api/client.dart';
 import '../state/display.dart';
 import '../state/online.dart';
 import '../state/session.dart';
+import 'widgets/accounts.dart';
 import 'widgets/common.dart';
 import 'widgets/danmu_settings.dart';
 import 'widgets/glass.dart';
@@ -175,6 +176,14 @@ class MePage extends ConsumerWidget {
                     leading: const Icon(Icons.dns_outlined),
                     title: Text(s?.serverName ?? ''),
                     subtitle: Text(s?.baseUrl ?? ''),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('切换', style: TextStyle(color: scheme.onSurfaceVariant)),
+                        const Icon(Icons.chevron_right),
+                      ],
+                    ),
+                    onTap: () => showAccounts(context, ref),
                   ),
                   ListTile(
                     leading: const Icon(Icons.logout),
