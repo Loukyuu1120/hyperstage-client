@@ -23,6 +23,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../api/dlna.dart';
 import '../../api/models.dart' show MediaSegment;
 import '../../state/playback_options.dart';
 import 'player_menu.dart';
@@ -61,6 +62,7 @@ class StagePlayerView extends StatefulWidget {
     this.overlay,
     this.external = const [],
     this.segments = const [],
+    this.castUrl,
   });
 
   final List<String> sourceMarksHint;
@@ -97,6 +99,9 @@ class StagePlayerView extends StatefulWidget {
 
   /// 服务器给的片头、片尾、回顾，放到时右下角出「跳过」。
   final List<MediaSegment> segments;
+
+  /// 投屏用的地址，要让电视也能打开；null 时不显示投屏按钮
+  final String? Function()? castUrl;
 
   @override
   State<StagePlayerView> createState() => _StagePlayerViewState();
@@ -137,6 +142,8 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   MediaSegment? _segment;
   bool _tracksApplied = false;
   String _secondary = 'no';
+  DlnaRenderer? _casting;
+  bool _castPaused = false;
   bool _upNextClosed = false;
   late double _subScale = options.subScale;
   late CommentStyle _danmu = (
@@ -954,6 +961,69 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     ]);
   }
 
+  /// DLNA 投屏：在局域网里找电视或盒子，把放映台的播放地址交给它，本机暂停
+  Future<void> _cast() async {
+    if (_casting != null) {
+      _castStop();
+      return;
+    }
+    final picked = await showModalBottomSheet<DlnaRenderer>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => const _CastPicker(),
+    );
+    if (picked == null || !mounted) return;
+    final url = widget.castUrl?.call();
+    if (url == null) return;
+    final at = p.state.position;
+    _message('正在投屏到 ${picked.name}…');
+    try {
+      await picked.play(url, widget.title);
+      if (!mounted) return;
+      await p.pause();
+      setState(() {
+        _casting = picked;
+        _castPaused = false;
+      });
+      // 电视开始播以后才认跳转，等一会儿再跳到本机播到的位置
+      if (at > const Duration(seconds: 10)) {
+        for (final wait in const [3, 4, 6]) {
+          await Future<void>.delayed(Duration(seconds: wait));
+          if (!mounted || _casting != picked) return;
+          try {
+            await picked.seek(at);
+            break;
+          } catch (_) {}
+        }
+      }
+    } catch (e) {
+      _message('投屏失败：$e');
+    }
+  }
+
+  Future<void> _castToggle() async {
+    final tv = _casting;
+    if (tv == null) return;
+    try {
+      if (_castPaused) {
+        await tv.resume();
+      } else {
+        await tv.pause();
+      }
+      if (mounted) setState(() => _castPaused = !_castPaused);
+    } catch (e) {
+      _message('$e');
+    }
+  }
+
+  Future<void> _castStop() async {
+    final tv = _casting;
+    if (tv == null) return;
+    setState(() => _casting = null);
+    await tv.stop().catchError((_) {});
+    _message('已停止投屏');
+  }
+
   /// 第二字幕用 mpv 的 secondary-sid，只能选片子里自带的字幕轨，显示在主字幕下面
   void _setSecondary(String id) {
     setState(() => _secondary = id);
@@ -1392,6 +1462,15 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
             onLongPressCancel: _locked ? null : _holdEnd,
           ),
           if (p.state.buffering) Center(child: _BufferingBadge(p)),
+          if (_casting case final tv?)
+            Center(
+              child: _CastPanel(
+                name: tv.name,
+                paused: _castPaused,
+                onToggle: _castToggle,
+                onStop: () => _castStop(),
+              ),
+            ),
           ?widget.overlay,
           if (_hud != null)
             IgnorePointer(
@@ -1522,6 +1601,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                   _icon(Icons.close, widget.onClose, tip: '关闭'),
                   if (Platform.isIOS && available >= 370)
                     const SizedBox.square(dimension: 44, child: UiKitView(viewType: 'hyperstage/route')),
+                  if (widget.castUrl != null) _icon(_casting == null ? Icons.cast : Icons.cast_connected, _cast, tip: '投屏'),
                   _icon(Icons.aspect_ratio, _aspect, tip: '画面'),
                   _icon(Icons.screen_rotation, _rotate, tip: '转屏'),
                   if (statusRow)
@@ -1981,6 +2061,138 @@ class _BufferingBadgeState extends State<_BufferingBadge> {
           ),
         ],
       ],
+    );
+  }
+}
+
+
+/// 投屏时盖在画面上的面板
+class _CastPanel extends StatelessWidget {
+  const _CastPanel({required this.name, required this.paused, required this.onToggle, required this.onStop});
+  final String name;
+  final bool paused;
+  final VoidCallback onToggle;
+  final VoidCallback onStop;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+    decoration: BoxDecoration(
+      color: const Color(0xE61A1A20),
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: Colors.white12),
+    ),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.cast_connected, color: Colors.white, size: 34),
+        const SizedBox(height: 8),
+        Text('正在投屏到 $name', style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextButton.icon(
+              onPressed: onToggle,
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              icon: Icon(paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
+              label: Text(paused ? '继续' : '暂停'),
+            ),
+            TextButton.icon(
+              onPressed: onStop,
+              style: TextButton.styleFrom(foregroundColor: Colors.white70),
+              icon: const Icon(Icons.stop_rounded),
+              label: const Text('停止投屏'),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+}
+
+/// 找投屏设备的面板：一打开就开始找，找到一台列一台
+class _CastPicker extends StatefulWidget {
+  const _CastPicker();
+
+  @override
+  State<_CastPicker> createState() => _CastPickerState();
+}
+
+class _CastPickerState extends State<_CastPicker> {
+  final _found = <DlnaRenderer>[];
+  bool _searching = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _search();
+  }
+
+  Future<void> _search() async {
+    setState(() {
+      _searching = true;
+      _error = null;
+      _found.clear();
+    });
+    try {
+      await discoverRenderers(onFound: (r) => mounted ? setState(() => _found.add(r)) : null);
+    } catch (e) {
+      _error = '$e';
+    }
+    if (mounted) setState(() => _searching = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 12, 4),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text('投屏到', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+                  ),
+                  if (_searching)
+                    const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  else
+                    IconButton(tooltip: '重新搜索', onPressed: _search, icon: const Icon(Icons.refresh_rounded)),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(
+                '手机和电视要连在同一个网络里，电视也要能访问放映台的地址。',
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
+              ),
+            ),
+            for (final r in _found)
+              ListTile(
+                leading: const Icon(Icons.tv_rounded),
+                title: Text(r.name),
+                subtitle: r.model.isEmpty ? null : Text(r.model),
+                onTap: () => Navigator.pop(context, r),
+              ),
+            if (!_searching && _found.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                child: Text(
+                  _error == null ? '没找到能投屏的设备。电视要打开 DLNA 或「无线投屏」功能。' : '搜索失败：$_error',
+                  style: TextStyle(color: scheme.onSurfaceVariant),
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

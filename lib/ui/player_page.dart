@@ -561,6 +561,9 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               options: _options,
               onFinish: _finish,
               segments: _segments,
+              castUrl: _source == null || _source!.isIso
+                  ? null
+                  : () => _client.streamUrl(_itemId, _source!, _playSessionId),
               canSkip: () => mounted && _started && !_opening && _source != null,
               color: _color,
               disc: _source?.isIso == true,
