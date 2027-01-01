@@ -473,6 +473,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   }
 
   void _horizontal(DragUpdateDetails d) {
+    if (_pinching) return;
     final total = _duration.inMilliseconds;
     if (total <= 0) return;
     _distance += d.delta.dx;
@@ -528,6 +529,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   }
 
   void _vertical(DragUpdateDetails d) {
+    if (_pinching) return;
     _levels?.adjust(-d.delta.dy / context.size!.height * 1.4);
   }
 
@@ -537,6 +539,48 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     _levels?.cancel();
     _levels = null;
     if (_verticalActive && mounted) _finish();
+  }
+
+  /// 双指捏合：张开切到「裁切铺满」，捏拢回「完整显示」，像 SenPlayer 一样
+  final _pointers = <int, Offset>{};
+  bool _pinching = false;
+  double _pinchStart = 0, _pinchScale = 1;
+
+  double get _pointerSpread {
+    final v = _pointers.values.toList();
+    return v.length < 2 ? 0 : (v[0] - v[1]).distance;
+  }
+
+  void _pointerDown(PointerDownEvent e) {
+    _pointers[e.pointer] = e.position;
+    if (_pointers.length == 2 && !_locked) {
+      _pinching = true;
+      _pinchStart = _pointerSpread;
+      _pinchScale = 1;
+      if (_dragging != null || _verticalActive || _hud != null) _finish(); // 一根手指已经开始拖了，作废
+    }
+  }
+
+  void _pointerMove(PointerMoveEvent e) {
+    if (!_pointers.containsKey(e.pointer)) return;
+    _pointers[e.pointer] = e.position;
+    if (_pinching && _pointers.length >= 2 && _pinchStart > 0) _pinchScale = _pointerSpread / _pinchStart;
+  }
+
+  void _pointerUp(PointerEvent e) {
+    final wasPair = _pointers.length == 2;
+    _pointers.remove(e.pointer);
+    if (_pinching && wasPair) {
+      final fill = _pinchScale > 1.12, fit = _pinchScale < .9;
+      if (fill && _picture.mode != PictureMode.crop) {
+        _setPicture((mode: PictureMode.crop, zoom: 1.0));
+        _flash('裁切铺满');
+      } else if (fit && _picture.mode != PictureMode.original) {
+        _setPicture((mode: PictureMode.original, zoom: 1.0));
+        _flash('完整显示');
+      }
+    }
+    if (_pointers.isEmpty) _pinching = false;
   }
 
   void _finish() {
@@ -708,6 +752,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
 
   /// 长按倍速：按住时 2 倍（已经是 2 倍以上就 3 倍），松手恢复。
   void _holdStart() {
+    if (_pinching) return;
     if (_heldRate != null) return;
     final rate = p.state.rate;
     _heldRate = rate;
@@ -1454,7 +1499,12 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
               ),
             ),
         ] else ...[
-          GestureDetector(
+          Listener(
+            onPointerDown: _pointerDown,
+            onPointerMove: _pointerMove,
+            onPointerUp: _pointerUp,
+            onPointerCancel: _pointerUp,
+            child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: _toggle,
             onHorizontalDragStart: _locked
@@ -1468,7 +1518,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
             onHorizontalDragEnd: _locked
                 ? null
                 : (_) {
-                    if (_dragging != null) _seek(_dragging!);
+                    if (_dragging != null && !_pinching) _seek(_dragging!);
                     _finish();
                   },
             onHorizontalDragCancel: _locked
@@ -1492,6 +1542,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
             onLongPressStart: _locked ? null : (_) => _holdStart(),
             onLongPressEnd: _locked ? null : (_) => _holdEnd(),
             onLongPressCancel: _locked ? null : _holdEnd,
+          ),
           ),
           if (p.state.buffering) Center(child: _BufferingBadge(p)),
           if (_casting case final tv?)
