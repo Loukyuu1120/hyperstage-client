@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../state/display.dart';
+import '../state/playback_options.dart';
 import '../state/online.dart';
 import '../state/session.dart';
 import 'widgets/accounts.dart';
@@ -118,6 +119,7 @@ class MePage extends ConsumerWidget {
                     ),
                   ),
                   const _AccentPicker(),
+                  if (s != null) _AutoSkipSwitch(account: '${s.serverId}.${s.userId}'),
                   const Divider(height: 1, indent: 16, endIndent: 16),
                   SwitchListTile(
                     title: const Text('在线片源优先直连'),
@@ -310,4 +312,26 @@ class _AccentPicker extends ConsumerWidget {
       ),
     );
   }
+}
+
+
+class _AutoSkipSwitch extends ConsumerStatefulWidget {
+  const _AutoSkipSwitch({required this.account});
+  final String account;
+
+  @override
+  ConsumerState<_AutoSkipSwitch> createState() => _AutoSkipSwitchState();
+}
+
+class _AutoSkipSwitchState extends ConsumerState<_AutoSkipSwitch> {
+  late final _options = PlaybackOptions(ref.read(preferencesProvider), widget.account);
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    secondary: const Icon(Icons.fast_forward_outlined),
+    title: const Text('自动跳过片头片尾'),
+    subtitle: const Text('用放映台标记的片段，所有剧集都生效。手动标记过的剧以手动标记为准'),
+    value: _options.autoSkipServer,
+    onChanged: (v) => setState(() => _options.autoSkipServer = v),
+  );
 }

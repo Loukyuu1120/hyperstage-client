@@ -46,6 +46,10 @@ class PlaybackOptions {
   bool enabled(bool intro) => prefs.getBool(key('$scope.skip.$intro')) ?? false;
   void toggle(bool intro) => prefs.setBool(key('$scope.skip.$intro'), !enabled(intro));
 
+  /// 所有剧集都用服务器标记的片段自动跳过片头片尾（没手动标记时）
+  bool get autoSkipServer => prefs.getBool(key('autoSkipServer')) ?? false;
+  set autoSkipServer(bool v) => prefs.setBool(key('autoSkipServer'), v);
+
   /// 字幕大小（倍数）和往上抬多少像素，所有片子通用。
   double get subScale => prefs.getDouble(key('subScale')) ?? 1.0;
   set subScale(double v) => prefs.setDouble(key('subScale'), v);

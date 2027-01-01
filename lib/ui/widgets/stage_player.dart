@@ -649,7 +649,20 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     final pos = _position;
     final now = widget.segments.where((x) => x.contains(pos) && !_dismissed.contains(x)).firstOrNull;
     if (now != _segment) setState(() => _segment = now);
+    // 开了「自动跳过片头/片尾」又没手动标记时，用服务器给的片段自动跳
+    if (now != null && _autoSkips(now) && widget.canSkip()) {
+      _skipSegment();
+      _message('已自动${now.label}');
+    }
   }
+
+  bool _autoSkips(MediaSegment seg) => switch (seg.type) {
+    'Intro' => (options.enabled(true) || options.autoSkipServer) && options.mark(true) == Duration.zero,
+    'Outro' => (options.enabled(false) || options.autoSkipServer) && options.mark(false) == Duration.zero,
+    _ => false,
+  };
+
+  bool _serverHas(bool intro) => widget.segments.any((x) => x.type == (intro ? 'Intro' : 'Outro'));
 
   /// 跳过当前片段；片尾一直到结束的，直接当看完了，按播放顺序接下一集。
   void _skipSegment() {
@@ -907,13 +920,19 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
         keepOpen: true,
       ),
     for (final intro in [true, false])
-      PlayerMenuItem('自动跳过${intro ? '片头' : '片尾'}', options.enabled(intro), () {
-        if (!options.enabled(intro) && options.mark(intro) == Duration.zero) {
-          _message('请先标记跳过位置');
-          return;
-        }
-        options.toggle(intro);
-      }, keepOpen: true),
+      PlayerMenuItem(
+        '自动跳过${intro ? '片头' : '片尾'}',
+        options.enabled(intro),
+        () {
+          if (!options.enabled(intro) && options.mark(intro) == Duration.zero && !_serverHas(intro)) {
+            _message('请先标记跳过位置');
+            return;
+          }
+          options.toggle(intro);
+        },
+        detail: options.mark(intro) == Duration.zero && _serverHas(intro) ? '用服务器标记的片段' : null,
+        keepOpen: true,
+      ),
     PlayerMenuItem('清除标记', false, () {
       for (final intro in [true, false]) {
         options.setMark(intro, Duration.zero);

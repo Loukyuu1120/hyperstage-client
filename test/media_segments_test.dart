@@ -1,3 +1,5 @@
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:hyperstage/state/playback_options.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hyperstage/api/models.dart';
 
@@ -27,5 +29,15 @@ void main() {
   test('没有这个接口或者格式不对时当没有', () {
     expect(MediaSegment.listOf(null), isEmpty);
     expect(MediaSegment.listOf({'Items': 'x'}), isEmpty);
+  });
+
+  test('全局自动跳过按账号保存，默认关', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final a = PlaybackOptions(prefs, 'a');
+    expect(a.autoSkipServer, isFalse);
+    a.autoSkipServer = true;
+    expect(PlaybackOptions(prefs, 'a').autoSkipServer, isTrue);
+    expect(PlaybackOptions(prefs, 'b').autoSkipServer, isFalse);
   });
 }
