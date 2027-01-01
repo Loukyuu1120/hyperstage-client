@@ -169,3 +169,34 @@ class ServerSession {
 }
 
 const int ticksPerSecond = 10000000;
+
+/// 放映台给的片段：片头、片尾、前情回顾（来自章节标记或 IntroDB）。
+class MediaSegment {
+  const MediaSegment(this.type, this.start, this.end);
+  final String type;
+  final Duration start;
+  final Duration end;
+
+  String get label => switch (type) {
+        'Intro' => '跳过片头',
+        'Outro' => '跳过片尾',
+        'Recap' => '跳过回顾',
+        _ => '跳过',
+      };
+
+  bool contains(Duration p) => p >= start && p < end - const Duration(seconds: 1);
+
+  static List<MediaSegment> listOf(dynamic json) {
+    final items = json is Map ? json['Items'] : null;
+    if (items is! List) return const [];
+    return [
+      for (final m in items.whereType<Map>())
+        if ((m['EndTicks'] as num? ?? 0) > (m['StartTicks'] as num? ?? 0))
+          MediaSegment(
+            m['Type'] as String? ?? '',
+            Duration(microseconds: (m['StartTicks'] as num).toInt() ~/ 10),
+            Duration(microseconds: (m['EndTicks'] as num).toInt() ~/ 10),
+          ),
+    ];
+  }
+}

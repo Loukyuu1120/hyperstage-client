@@ -1,0 +1,31 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hyperstage/api/models.dart';
+
+void main() {
+  test('读服务器给的片段，时长为零的不要', () {
+    final l = MediaSegment.listOf({
+      'Items': [
+        {'Type': 'Intro', 'StartTicks': 0, 'EndTicks': 900000000},
+        {'Type': 'Outro', 'StartTicks': 13000000000, 'EndTicks': 14000000000},
+        {'Type': 'Recap', 'StartTicks': 50, 'EndTicks': 50},
+      ],
+      'TotalRecordCount': 3,
+    });
+    expect(l.length, 2);
+    expect(l.first.label, '跳过片头');
+    expect(l.first.end, const Duration(seconds: 90));
+    expect(l.last.label, '跳过片尾');
+  });
+
+  test('片段最后一秒不再显示跳过', () {
+    const s = MediaSegment('Intro', Duration(seconds: 10), Duration(seconds: 90));
+    expect(s.contains(const Duration(seconds: 9)), isFalse);
+    expect(s.contains(const Duration(seconds: 10)), isTrue);
+    expect(s.contains(const Duration(seconds: 89, milliseconds: 500)), isFalse);
+  });
+
+  test('没有这个接口或者格式不对时当没有', () {
+    expect(MediaSegment.listOf(null), isEmpty);
+    expect(MediaSegment.listOf({'Items': 'x'}), isEmpty);
+  });
+}

@@ -54,6 +54,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   late String _itemId = widget.itemId;
   BaseItem? _item;
+  List<MediaSegment> _segments = const [];
   List<BaseItem> _episodes = const [];
   List<MediaSource> _sources = const [];
   MediaSource? _source;
@@ -273,6 +274,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             })
             .catchError((_) {});
       }
+      _segments = const [];
+      _client.mediaSegments(id).then((l) {
+        if (mounted && request == _request && _itemId == id) setState(() => _segments = l);
+      });
       _options.scope = 'library.${item.seriesId ?? id}.${item.seasonId ?? item.parentIndexNumber ?? 0}';
       final selected = id == widget.itemId && widget.sourceId != null
           ? info.sources.where((source) => source.id == widget.sourceId).firstOrNull
@@ -530,6 +535,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               controller: _video,
               options: _options,
               onFinish: _finish,
+              segments: _segments,
               canSkip: () => mounted && _started && !_opening && _source != null,
               color: _color,
               disc: _source?.isIso == true,

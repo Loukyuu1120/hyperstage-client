@@ -23,6 +23,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../api/models.dart' show MediaSegment;
 import '../../state/playback_options.dart';
 import 'player_menu.dart';
 export 'player_menu.dart' show PlayerMenuItem;
@@ -59,6 +60,7 @@ class StagePlayerView extends StatefulWidget {
     this.moreTitle = '版本',
     this.overlay,
     this.external = const [],
+    this.segments = const [],
   });
 
   final List<String> sourceMarksHint;
@@ -93,6 +95,9 @@ class StagePlayerView extends StatefulWidget {
   final Widget? overlay;
   final List<SubtitleTrack> external;
 
+  /// 服务器给的片头、片尾、回顾，放到时右下角出「跳过」。
+  final List<MediaSegment> segments;
+
   @override
   State<StagePlayerView> createState() => _StagePlayerViewState();
 }
@@ -126,6 +131,11 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   SystemLevelDrag? _levels;
   bool _verticalActive = false;
   String? _hud;
+  Timer? _hudTimer;
+  double? _heldRate;
+  Offset? _tapAt;
+  MediaSegment? _segment;
+  final _dismissed = <MediaSegment>{};
   int _origin = 0;
   double _distance = 0;
   bool _askingBrightness = false;
@@ -412,6 +422,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     );
     _subs.add(
       p.stream.position.listen((_) {
+        _watchSegment();
         if (!mounted || !widget.canSkip() || !p.state.playing || widget.color.nativePlayback.position != null) return;
         if (!widget.options.atCredits(_position, _duration)) {
           _skipped = false;
@@ -428,9 +439,78 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     _bumpHide();
   }
 
+  void _watchSegment() {
+    if (!mounted || widget.segments.isEmpty) return;
+    final pos = _position;
+    final now = widget.segments.where((x) => x.contains(pos) && !_dismissed.contains(x)).firstOrNull;
+    if (now != _segment) setState(() => _segment = now);
+  }
+
+  /// 跳过当前片段；片尾一直到结束的，直接当看完了，按播放顺序接下一集。
+  void _skipSegment() {
+    final seg = _segment;
+    if (seg == null) return;
+    _dismissed.add(seg);
+    setState(() => _segment = null);
+    final total = _duration;
+    if (seg.type == 'Outro' && total > Duration.zero && seg.end >= total - const Duration(seconds: 3)) {
+      widget.onFinish();
+    } else {
+      _seek(seg.end);
+    }
+  }
+
+  void _flash(String text) {
+    _hudTimer?.cancel();
+    setState(() => _hud = text);
+    _hudTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted && _heldRate == null) setState(() => _hud = null);
+    });
+  }
+
+  /// 双击：左边退 10 秒，右边进 10 秒，中间暂停或继续。
+  void _doubleTap() {
+    final w = context.size?.width ?? 0;
+    final x = _tapAt?.dx ?? w / 2;
+    if (w > 0 && x < w / 3) {
+      final t = _position - const Duration(seconds: 10);
+      _seek(t < Duration.zero ? Duration.zero : t);
+      _flash('« 10 秒');
+    } else if (w > 0 && x > w * 2 / 3) {
+      final t = _position + const Duration(seconds: 10);
+      final total = _duration;
+      _seek(total > Duration.zero && t > total ? total : t);
+      _flash('10 秒 »');
+    } else {
+      p.playOrPause();
+    }
+  }
+
+  /// 长按倍速：按住时 2 倍（已经是 2 倍以上就 3 倍），松手恢复。
+  void _holdStart() {
+    if (_heldRate != null) return;
+    final rate = p.state.rate;
+    _heldRate = rate;
+    final fast = rate >= 2 ? 3.0 : 2.0;
+    p.setRate(fast);
+    _hudTimer?.cancel();
+    setState(() => _hud = '${fast.toStringAsFixed(0)}x 快进中');
+    HapticFeedback.selectionClick();
+  }
+
+  void _holdEnd() {
+    final rate = _heldRate;
+    if (rate == null) return;
+    _heldRate = null;
+    p.setRate(rate);
+    setState(() => _hud = null);
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _hudTimer?.cancel();
+    if (_heldRate != null) p.setRate(_heldRate!);
     _hide?.cancel();
     _infoTimer?.cancel();
     _levels?.cancel();
@@ -985,7 +1065,11 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                       _finish();
                     }
                   },
-            onDoubleTap: _locked ? null : () => p.playOrPause(),
+            onDoubleTapDown: _locked ? null : (d) => _tapAt = d.localPosition,
+            onDoubleTap: _locked ? null : _doubleTap,
+            onLongPressStart: _locked ? null : (_) => _holdStart(),
+            onLongPressEnd: _locked ? null : (_) => _holdEnd(),
+            onLongPressCancel: _locked ? null : _holdEnd,
           ),
           if (p.state.buffering) const Center(child: CircularProgressIndicator(color: Colors.white70)),
           ?widget.overlay,
@@ -1010,6 +1094,12 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
               child: _locked ? _lockedLayer() : _controls(playing),
             ),
           ),
+          if (_segment != null && !_locked)
+            Positioned(
+              right: 24 + MediaQuery.paddingOf(context).right,
+              bottom: MediaQuery.paddingOf(context).bottom + (_shown ? 150 : 40),
+              child: _SkipButton(label: _segment!.label, onTap: _skipSegment),
+            ),
           if (_choosing && widget.episodes != null)
             EpisodePanel(widget.episodes!, () => setState(() => _choosing = false)),
         ],
@@ -1247,4 +1337,31 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
       ),
     );
   }
+}
+
+class _SkipButton extends StatelessWidget {
+  const _SkipButton({required this.label, required this.onTap});
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.white.withValues(alpha: 0.16),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+          side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(22),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Text(label, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600)),
+              const SizedBox(width: 6),
+              const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
+            ]),
+          ),
+        ),
+      );
 }
