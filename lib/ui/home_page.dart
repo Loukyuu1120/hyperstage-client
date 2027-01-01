@@ -199,11 +199,8 @@ class _SpotlightState extends ConsumerState<_Spotlight> {
     if (widget.slides.length < 2) return;
     _auto = Timer.periodic(const Duration(seconds: 7), (_) {
       // 不在首页（切到别的标签、进了详情）时不翻
-      if (!mounted ||
-          !_pager.hasClients ||
-          MediaQuery.disableAnimationsOf(context) ||
-          !TickerMode.valuesOf(context).enabled)
-        return;
+      if (!mounted || !_pager.hasClients) return;
+      if (MediaQuery.disableAnimationsOf(context) || !TickerMode.valuesOf(context).enabled) return;
       if (_pager.position.isScrollingNotifier.value) return;
       _pager.animateToPage(
         (_index + 1) % widget.slides.length,
