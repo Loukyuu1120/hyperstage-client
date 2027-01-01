@@ -1,3 +1,5 @@
+import 'widgets/item_actions.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,41 +8,50 @@ import '../api/models.dart';
 import '../state/session.dart';
 import 'widgets/common.dart';
 import 'widgets/glass.dart';
+import 'widgets/detail_backdrop.dart';
 
 import '../api/media_marks.dart';
 import 'widgets/media_marks.dart';
 
 /// 详情页：电影、剧集、季、单集通用。
-class DetailPage extends ConsumerWidget {
+class DetailPage extends ConsumerStatefulWidget {
   const DetailPage({super.key, required this.id});
   final String id;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<DetailPage> createState() => _DetailPageState();
+}
+
+class _DetailPageState extends ConsumerState<DetailPage> {
+  final _body = GlobalKey<_DetailBodyState>();
+  @override
+  Widget build(BuildContext context) {
+    final id = widget.id;
     final item = ref.watch(itemProvider(id));
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        automaticallyImplyLeading: false,
-        leading: Padding(
-          padding: const EdgeInsets.only(left: 10),
-          child: Center(
-            child: IconButton.filledTonal(
-              tooltip: '返回',
-              onPressed: () => Navigator.of(context).maybePop(),
-              icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 19),
-            ),
-          ),
-        ),
+      appBar: detailBar(
+        context,
+        refresh: () => ref.invalidate(itemProvider(id)),
+        title: item.value?.name,
+        search: () => item.value == null
+            ? context.push('/search')
+            : versions(context, ref.read(clientProvider)!, item.value!, media: _body.currentState?.currentMedia),
+        more: item.value == null
+            ? null
+            : () => itemActions(context, ref, item.value!, detail: true, media: _body.currentState?.currentMedia),
       ),
-      body: AsyncBody(value: item, onRetry: () => ref.invalidate(itemProvider(id)), builder: (it) => _DetailBody(it)),
+      body: AsyncBody(
+        value: item,
+        onRetry: () => ref.invalidate(itemProvider(id)),
+        builder: (it) => _DetailBody(it, key: _body),
+      ),
     );
   }
 }
 
 class _DetailBody extends ConsumerStatefulWidget {
-  const _DetailBody(this.item);
+  const _DetailBody(this.item, {super.key});
   final BaseItem item;
 
   @override
@@ -48,9 +59,21 @@ class _DetailBody extends ConsumerStatefulWidget {
 }
 
 class _DetailBodyState extends ConsumerState<_DetailBody> {
+  BaseItem? currentMedia;
   String? _seasonId;
+  String? _episodeId;
+  void _selectEpisode(String id) => setState(() => _episodeId = id);
   bool _expanded = false;
   bool? _played;
+  @override
+  void didUpdateWidget(_DetailBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item != widget.item) {
+      _played = null;
+      _favorite = null;
+    }
+  }
+
   bool? _favorite;
 
   BaseItem get it => widget.item;
@@ -71,6 +94,7 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
         setState(() => _favorite = v);
       }
       ref.invalidate(homeProvider);
+      ref.invalidate(itemProvider(it.id));
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     }
@@ -95,7 +119,30 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
         .map((s) => s['Name'])
         .whereType<String>()
         .toList();
-    final streams = it.tracks;
+    final seasons = series ? ref.watch(seasonsProvider(it.id)).value : null;
+    final season = series
+        ? (seasons?.where((s) => s.id == _seasonId).firstOrNull ?? seasons?.firstOrNull)?.id
+        : it.type == 'Season'
+        ? it.id
+        : null;
+    final seriesId = series ? it.id : it.seriesId;
+    final eps = season != null && seriesId != null
+        ? ref.watch(episodesProvider((seriesId: seriesId, seasonId: season))).value
+        : null;
+    final media =
+        eps?.where((e) => e.id == _episodeId).firstOrNull ??
+        eps?.where((e) => !e.played && e.positionTicks > 0).firstOrNull ??
+        eps?.where((e) => !e.played).firstOrNull ??
+        eps?.firstOrNull ??
+        it;
+    currentMedia = media.isPlayable ? media : null;
+    final streams = media.tracks;
+    final paths = <String>{
+      for (final value in [media.raw['Path'], for (final source in media.sources) source['Path']])
+        if (value is String && value.isNotEmpty && !value.contains('://')) value.split('?').first,
+    };
+    final added = DateTime.tryParse(media.raw['DateCreated']?.toString() ?? '')?.toLocal();
+    final server = ref.watch(sessionProvider)?.serverName;
     final logo = it.imageTags['Logo'] ?? it.raw['ParentLogoImageTag'];
     final logoId = it.imageTags['Logo'] != null ? it.id : it.raw['ParentLogoItemId'] as String?;
     final meta = [
@@ -106,42 +153,32 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
       if ((it.runTimeTicks ?? 0) > 0 && !series) formatTicks(it.runTimeTicks!),
       if (it.officialRating?.isNotEmpty == true) it.officialRating!,
     ];
-    final resume = !played && it.positionTicks > 0;
+    final resume = !(media == it ? played : media.played) && media.positionTicks > 0;
     final size = MediaQuery.sizeOf(context);
     final backdrop = c.backdropFor(it) ?? c.posterFor(it, maxWidth: 900);
     return ListView(
+      physics: DetailBackdrop.physics,
       padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom + 40),
       children: [
-        SizedBox(
-          height: (size.width * .97).clamp(290.0, 460.0),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              NetImage(backdrop, placeholderIcon: Icons.movie_outlined),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Colors.black26, Colors.transparent, scheme.surface.withValues(alpha: .36), scheme.surface],
-                    stops: const [0, .43, .68, 1],
+        DetailBackdrop(
+          image: NetImage(backdrop, placeholderIcon: Icons.movie_outlined),
+          foreground: logo != null && logoId != null
+              ? Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: SizedBox(
+                      width: size.width * .6,
+                      height: 68,
+                      child: NetImage(
+                        c.imageUrl(logoId, type: 'Logo', tag: logo.toString(), maxWidth: 700),
+                        fit: BoxFit.contain,
+                        hideOnError: true,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-              if (logo != null && logoId != null)
-                Positioned(
-                  bottom: 12,
-                  left: size.width * .18,
-                  right: size.width * .18,
-                  height: 85,
-                  child: NetImage(
-                    c.imageUrl(logoId, type: 'Logo', tag: logo.toString(), maxWidth: 700),
-                    fit: BoxFit.contain,
-                    hideOnError: true,
-                  ),
-                ),
-            ],
-          ),
+                )
+              : null,
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -208,7 +245,7 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
                   padding: EdgeInsets.only(top: 8),
                   child: Text('暂无评分', style: TextStyle(fontSize: 12)),
                 ),
-              if (it.isPlayable)
+              if (media.isPlayable)
                 Padding(
                   padding: const EdgeInsets.only(top: 17, bottom: 4),
                   child: SizedBox(
@@ -217,9 +254,13 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
                     child: FilledButton.icon(
                       style: FilledButton.styleFrom(backgroundColor: scheme.onSurface, foregroundColor: scheme.surface),
                       icon: const Icon(Icons.play_arrow_rounded, size: 26),
-                      onPressed: () => playItem(context, it, start: resume ? it.positionTicks : 0),
+                      onPressed: () => playItem(context, media, start: resume ? media.positionTicks : 0),
                       label: Text(
-                        resume ? '继续播放   ${_time(it.positionTicks)}' : '播放',
+                        resume
+                            ? '继续播放   ${_time(media.positionTicks)}'
+                            : media != it
+                            ? '播放 · 第 ${media.indexNumber ?? 1} 集'
+                            : '播放',
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                       ),
                     ),
@@ -228,10 +269,10 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  if (resume && it.isPlayable)
+                  if (resume && media.isPlayable)
                     IconButton(
                       tooltip: '从头播放',
-                      onPressed: () => playItem(context, it, start: 0),
+                      onPressed: () => playItem(context, media, start: 0),
                       icon: const Icon(Icons.replay_rounded),
                     ),
                   IconButton(
@@ -263,7 +304,8 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
           ),
         ),
         if (series) _seriesSection(),
-        if (it.type == 'Season' && it.seriesId != null) _EpisodeList(seriesId: it.seriesId!, seasonId: it.id),
+        if (it.type == 'Season' && it.seriesId != null)
+          _EpisodeList(onSelect: _selectEpisode, seriesId: it.seriesId!, seasonId: it.id),
         if (people.isNotEmpty) ...[
           const SectionTitle('演职人员'),
           SizedBox(
@@ -324,9 +366,9 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
             child: Wrap(spacing: 8, children: [for (final name in studios) Chip(label: Text(name))]),
           ),
         ],
-        if (it.sources.length > 1) ...[
+        if (media.sources.length > 1) ...[
           const SectionTitle('版本规格'),
-          for (final source in it.sources)
+          for (final source in media.sources)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
               child: Column(
@@ -352,6 +394,22 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
             ),
           ),
         ],
+        if (paths.isNotEmpty || added != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            child: Glass(
+              radius: 18,
+              padding: const EdgeInsets.all(14),
+              child: SelectableText(
+                [
+                  ...paths,
+                  [?server, if (added != null) added.toString().split('.').first].join('  '),
+                ].join('\n'),
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -378,7 +436,7 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
                 onChanged: (id) => setState(() => _seasonId = id),
               ),
             ),
-            _EpisodeList(key: ValueKey(current), seriesId: it.id, seasonId: current),
+            _EpisodeList(onSelect: _selectEpisode, key: ValueKey(current), seriesId: it.id, seasonId: current),
           ],
         );
       },
@@ -459,7 +517,8 @@ class _StreamCard extends StatelessWidget {
 }
 
 class _EpisodeList extends ConsumerWidget {
-  const _EpisodeList({super.key, required this.seriesId, required this.seasonId});
+  final ValueChanged<String> onSelect;
+  const _EpisodeList({super.key, required this.onSelect, required this.seriesId, required this.seasonId});
   final String seriesId, seasonId;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -469,20 +528,21 @@ class _EpisodeList extends ConsumerWidget {
       onRetry: () => ref.invalidate(provider),
       builder: (items) {
         if (items.isEmpty) return const EmptyPanel(Icons.video_library_outlined, '这一季还没有剧集');
-        return _EpisodeStrip(key: ValueKey((seasonId, items.length)), items: items);
+        return _EpisodeStrip(onSelect: onSelect, key: ValueKey((seasonId, items.length)), items: items);
       },
     );
   }
 }
 
-class _EpisodeStrip extends StatefulWidget {
-  const _EpisodeStrip({super.key, required this.items});
+class _EpisodeStrip extends ConsumerStatefulWidget {
+  final ValueChanged<String> onSelect;
+  const _EpisodeStrip({super.key, required this.onSelect, required this.items});
   final List<BaseItem> items;
   @override
-  State<_EpisodeStrip> createState() => _EpisodeStripState();
+  ConsumerState<_EpisodeStrip> createState() => _EpisodeStripState();
 }
 
-class _EpisodeStripState extends State<_EpisodeStrip> {
+class _EpisodeStripState extends ConsumerState<_EpisodeStrip> {
   late int _index;
   late final ScrollController _numbers;
   late final PageController _pages;
@@ -527,6 +587,7 @@ class _EpisodeStripState extends State<_EpisodeStrip> {
                   shape: const CircleBorder(),
                   child: InkWell(
                     customBorder: const CircleBorder(),
+                    onLongPress: () => itemActions(context, ref, e, detail: true, closeDeleted: false),
                     onTap: () =>
                         _pages.animateToPage(i, duration: const Duration(milliseconds: 260), curve: Curves.easeOut),
                     child: SizedBox.square(
@@ -556,6 +617,7 @@ class _EpisodeStripState extends State<_EpisodeStrip> {
             itemCount: items.length,
             onPageChanged: (i) {
               setState(() => _index = i);
+              widget.onSelect(items[i].id);
               final target = i * 40.0 + 32 - _numbers.position.viewportDimension / 2;
               _numbers.animateTo(
                 target.clamp(0.0, _numbers.position.maxScrollExtent),

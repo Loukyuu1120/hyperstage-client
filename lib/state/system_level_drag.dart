@@ -16,19 +16,43 @@ class SystemLevelDrag {
   bool _failed = false;
   bool _pending = false;
 
+  bool _ended = false;
+
+  Future<double?> _read() async {
+    // A route change or a newly active window can leave UIKit temporarily unready.
+    for (final delay in [0, 45, 90, 150]) {
+      if (delay != 0) {
+        await Future<void>.delayed(Duration(milliseconds: delay));
+        if (_failed || _ended) return null;
+      }
+      try {
+        final value = await channel.invokeMethod<num>(_method);
+        if (value != null && value.isFinite && value >= 0 && value <= 1) return value.toDouble();
+      } on PlatformException catch (error) {
+        if (error.code != 'unavailable') rethrow;
+      }
+    }
+    return null;
+  }
+
   Future<void> _start() async {
     try {
-      _target = await channel.invokeMethod<double>(_method);
+      _target = await _read();
+      if (_failed || (_ended && _target == null)) return;
       if (_target == null) throw StateError('unavailable');
-      if (_delta != 0) adjust(0);
+      if (_delta != 0) _apply();
     } catch (e) {
       _fail(e);
     }
   }
 
   void adjust(double delta) {
-    if (_failed) return;
+    if (_failed || _ended) return;
     _delta += delta;
+    _apply();
+  }
+
+  void _apply() {
     if (_target == null) return;
     _target = (_target! + _delta).clamp(brightness ? 0.01 : 0.0, 1.0);
     _delta = 0;
@@ -41,9 +65,9 @@ class SystemLevelDrag {
     try {
       while (_pending && !_failed) {
         _pending = false;
-        final actual = await channel.invokeMethod<double>(_method, _target);
+        final actual = await channel.invokeMethod<num>(_method, _target);
         if (actual == null) throw StateError('unavailable');
-        if (!_pending && !_failed) onValue(actual);
+        if (!_pending && !_failed) onValue(actual.toDouble());
       }
     } catch (e) {
       _fail(e);
@@ -52,6 +76,7 @@ class SystemLevelDrag {
     }
   }
 
+  void end() => _ended = true;
   void cancel() => _failed = true;
 
   void _fail(Object error) {

@@ -88,6 +88,8 @@ HyperStageClient requireClient(Ref ref) {
   return c;
 }
 
+final libraryChangeProvider = Provider((ref)=>Object());
+
 final homeProvider = FutureProvider.autoDispose<HomeData>((ref) => requireClient(ref).home());
 
 final recommendProvider =

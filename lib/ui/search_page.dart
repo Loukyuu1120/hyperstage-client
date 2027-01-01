@@ -61,6 +61,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(libraryChangeProvider,(_,_) {
+      if(_term.isEmpty){ref.invalidate(_suggestions);}else{_search(_term,submit:true);}
+    });
     final idle = _term.isEmpty;
     final suggestions = ref.watch(_suggestions);
     final rows = idle ? suggestions : _results;

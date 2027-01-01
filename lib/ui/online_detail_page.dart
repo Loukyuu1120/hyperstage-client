@@ -13,6 +13,7 @@ import 'online_player_page.dart';
 import 'online_reader_page.dart';
 import 'widgets/common.dart';
 import 'widgets/online_image.dart';
+import 'widgets/detail_backdrop.dart';
 
 final onlineDetailProvider = FutureProvider.autoDispose.family<OnlineDetail, ({String src, String id})>(
   (ref, k) => ref.watch(onlineBrowserProvider).detail(k.src, k.id),
@@ -42,7 +43,7 @@ class _OnlineDetailPageState extends ConsumerState<OnlineDetailPage> {
 
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(backgroundColor: Colors.transparent),
+      appBar: detailBar(context, title: detail.value?.title, refresh: () => ref.invalidate(onlineDetailProvider(key))),
       body: AsyncBody(
         value: detail,
         onRetry: () => ref.invalidate(onlineDetailProvider(key)),
@@ -87,88 +88,90 @@ class _OnlineDetailPageState extends ConsumerState<OnlineDetailPage> {
               .take(12)
               .toList();
           return CustomScrollView(
+            physics: DetailBackdrop.physics,
             slivers: [
-              // 顶部：封面模糊铺底，前面放清楚的封面
-              SliverToBoxAdapter(
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
-                        child: Opacity(opacity: 0.5, child: OnlineImage(src.id, d.cover, fallbackTitle: '')),
-                      ),
-                    ),
-                    Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [Colors.transparent, Theme.of(context).scaffoldBackgroundColor],
-                          ),
+              if (src.isVideo)
+                SliverToBoxAdapter(
+                  child: DetailBackdrop(
+                    image: OnlineImage(src.id, d.cover, fallbackTitle: d.title),
+                    foreground: Center(
+                      child: Material(
+                        color: Colors.black45,
+                        shape: const CircleBorder(),
+                        child: IconButton(
+                          tooltip: '播放',
+                          iconSize: 44,
+                          color: Colors.white,
+                          icon: const Icon(Icons.play_arrow_rounded),
+                          onPressed: () => seenIdx >= 0 ? open(seenIdx, seen!.posMs) : open(0, 0),
                         ),
                       ),
                     ),
-                    SafeArea(
-                      bottom: false,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 56, 16, 8),
-                        child: src.isVideo
-                            ? AspectRatio(
-                                aspectRatio: 16 / 9,
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
-                                  child: Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      OnlineImage(src.id, d.cover, fallbackTitle: d.title),
-                                      Center(
-                                        child: Material(
-                                          color: Colors.black45,
-                                          shape: const CircleBorder(),
-                                          child: IconButton(
-                                            iconSize: 44,
-                                            color: Colors.white,
-                                            icon: const Icon(Icons.play_arrow_rounded),
-                                            onPressed: () => seenIdx >= 0 ? open(seenIdx, seen!.posMs) : open(0, 0),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
+                  ),
+                )
+              else
+                // 顶部：封面模糊铺底，前面放清楚的封面
+                SliverToBoxAdapter(
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: ImageFiltered(
+                          imageFilter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+                          child: Opacity(opacity: 0.5, child: OnlineImage(src.id, d.cover, fallbackTitle: '')),
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [Colors.transparent, Theme.of(context).scaffoldBackgroundColor],
+                            ),
+                          ),
+                        ),
+                      ),
+                      SafeArea(
+                        bottom: false,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 56, 16, 8),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              SizedBox(
+                                width: 130,
+                                child: AspectRatio(
+                                  aspectRatio: 2 / 3,
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: OnlineImage(src.id, d.cover, fallbackTitle: d.title),
                                   ),
                                 ),
-                              )
-                            : Row(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  SizedBox(
-                                    width: 130,
-                                    child: AspectRatio(
-                                      aspectRatio: 2 / 3,
-                                      child: ClipRRect(
-                                        borderRadius: BorderRadius.circular(12),
-                                        child: OnlineImage(src.id, d.cover, fallbackTitle: d.title),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    child: Text(d.title, style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-                                  ),
-                                ],
                               ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Text(d.title, style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 sliver: SliverList.list(
                   children: [
-                    if (src.isVideo) Text(d.title, style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+                    if (src.isVideo)
+                      Text(
+                        d.title,
+                        textAlign: TextAlign.center,
+                        style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+                      ),
                     const SizedBox(height: 8),
                     Wrap(
+                      alignment: src.isVideo ? WrapAlignment.center : WrapAlignment.start,
                       spacing: 6,
                       runSpacing: 6,
                       children: [

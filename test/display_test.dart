@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hyperstage/api/client.dart';
 import 'package:hyperstage/api/models.dart';
 import 'package:hyperstage/main.dart';
+import 'package:hyperstage/ui/library_page.dart';
 import 'package:hyperstage/state/online.dart';
 import 'package:hyperstage/state/session.dart';
 import 'package:hyperstage/ui/widgets/glass.dart';
@@ -68,6 +69,23 @@ class DisplayStage extends HyperStageClient {
   Future<List<RecommendRow>> recommend({String? parentId}) async => [];
   @override
   Future<Map<String, dynamic>> getJson(String path, [Map<String, dynamic>? query]) async => switch (path) {
+    '/Studios' => {
+      'Items': [
+        {'Name': '工作室甲', 'Id': 'stu'},
+      ],
+    },
+    '/Genres' => {
+      'Items': [
+        {'Name': '冒险片', 'Id': 'genre'},
+      ],
+    },
+    '/HyperStage/Delete/s' => {
+      'files': [
+        {'id': 'f', 'name': '样片.mkv', 'action': 'cloud'},
+        {'id': 'k', 'name': '只读.mkv', 'action': 'keep'},
+      ],
+    },
+    '/Items/Counts' => {'MovieCount': 12204, 'SeriesCount': 2842, 'EpisodeCount': 98234},
     '/HyperStage/Categories' => {
       'Genres': [
         for (final name in ['剧情', '纪录片', '喜剧', '动画', '科幻', '动作', '历史', '家庭', '音乐', '悬疑', '短片', '冒险'])
@@ -96,6 +114,7 @@ class DisplayStage extends HyperStageClient {
     String sortOrder = '',
     String? filters,
     String? searchTerm,
+    String? studioId,
     String? genreId,
     String? tagId,
   }) async {
@@ -201,6 +220,64 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('首页底部显示全库电影、节目和集数，千位分隔且窄屏不溢出', (tester) async {
+    await start(tester, const Size(320, 640));
+    final list = tester.state<ScrollableState>(find.byType(Scrollable).first);
+    for (var i = 0; i < 4; i++) {
+      list.position.jumpTo(list.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+    }
+    for (final label in ['12,204', '2,842', '98,234', '集数']) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('窄屏媒体库可切换风格、工作室和文件夹', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [clientProvider.overrideWithValue(DisplayStage())],
+        child: const MaterialApp(
+          home: LibraryPage(id: 'v1', name: '动画', collectionType: 'tvshows'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('风格'));
+    expect(find.text('冒险片'), findsOneWidget);
+    await tap(tester, find.text('工作室'));
+    expect(find.text('工作室甲'), findsOneWidget);
+    await tap(tester, find.text('文件夹'));
+    expect(find.text('山海之间'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('长按海报和详情更多菜单，删除必须先勾选并允许取消', (tester) async {
+    await start(tester, const Size(390, 844));
+    await tap(tester, find.byTooltip('搜索'));
+    await tester.longPress(find.text('山海之间').first);
+    await tester.pumpAndSettle();
+    expect(find.text('添加到收藏夹'), findsOneWidget);
+    expect(find.text('标记为已观看'), findsOneWidget);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('山海之间'));
+    await tap(tester, find.byTooltip('更多'));
+    expect(find.text('下载管理'), findsOneWidget);
+    await tap(tester, find.text('删除'));
+    expect(find.textContaining('115 源文件'), findsOneWidget);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, '确认删除 0 项')).onPressed, isNull);
+    await tap(tester, find.text('样片.mkv'));
+    expect(find.text('确认删除 1 项'), findsOneWidget);
+    await tap(tester, find.text('取消'));
+    await tap(tester, find.byTooltip('搜索'));
+    expect(find.text('搜索其他版本'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('剧集详情选集编号与横向卡片同步', (tester) async {
     await start(tester, const Size(390, 844));
     await tap(tester, find.byTooltip('搜索'));
@@ -213,6 +290,7 @@ void main() {
     await tap(tester, find.text('7'));
     final page = tester.widget<PageView>(find.byType(PageView));
     expect(page.controller!.page, 7 - 1);
+    expect(find.text('播放 · 第 7 集'), findsOneWidget);
     await tester.drag(find.byType(ListView).first, const Offset(0, -450));
     await tester.pumpAndSettle();
     expect(find.text('演职人员'), findsOneWidget);

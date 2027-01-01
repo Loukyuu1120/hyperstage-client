@@ -94,7 +94,18 @@ enum _Filter {
 
 /// 一个媒体库里的影片，往下滑自动加载。
 class LibraryPage extends ConsumerStatefulWidget {
-  const LibraryPage({super.key, required this.id, required this.name, this.collectionType, this.genreId, this.tagId});
+  const LibraryPage({
+    super.key,
+    required this.id,
+    required this.name,
+    this.collectionType,
+    this.genreId,
+    this.tagId,
+    this.studioId,
+    this.folder = false,
+  });
+  final String? studioId;
+  final bool folder;
   final String? genreId, tagId;
   final String id;
   final String name;
@@ -114,6 +125,15 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   final _scroll = ScrollController();
   int _seq = 0;
 
+  late int _tab;
+  bool get _folders => _tab == 3;
+  bool get _facets => _tab == 1 || _tab == 2;
+  bool get _tabs =>
+      !widget.folder &&
+      widget.genreId == null &&
+      widget.tagId == null &&
+      widget.studioId == null &&
+      widget.collectionType != 'boxsets';
   String? get _types => switch (widget.collectionType) {
     'movies' => 'Movie',
     'tvshows' => 'Series',
@@ -124,6 +144,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   @override
   void initState() {
     super.initState();
+    _tab = widget.folder ? 3 : 0;
     _scroll.addListener(() {
       if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 600) _load();
     });
@@ -154,15 +175,31 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     final seq = _seq;
     setState(() => _loading = true);
     try {
+      if (_facets) {
+        final data = await c.getJson(_tab == 1 ? '/Genres' : '/Studios', {
+          'ParentId': widget.id,
+          'StartIndex': _items.length,
+          'Limit': 60,
+        });
+        if (!mounted || seq != _seq) return;
+        final list = BaseItem.listOf(data);
+        setState(() {
+          _items.addAll(list);
+          _total = list.isEmpty ? _items.length : (data['TotalRecordCount'] as num?)?.toInt() ?? _items.length;
+        });
+        return;
+      }
       final page = await c.items(
-        parentId: widget.genreId == null && widget.tagId == null ? widget.id : null,
+        parentId: widget.id.isEmpty || widget.id == 'filter' ? null : widget.id,
+        studioId: widget.studioId,
+        recursive: !_folders,
         genreId: widget.genreId,
         tagId: widget.tagId,
-        includeTypes: _types,
+        includeTypes: _folders ? null : _types,
         start: _items.length,
         sortBy: _sort.sortBy,
         sortOrder: _sort.order,
-        filters: _filter.value,
+        filters: _folders ? null : _filter.value,
       );
       if (!mounted || seq != _seq) return;
       setState(() {
@@ -178,28 +215,62 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(libraryChangeProvider, (_, _) => _reset());
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.name),
+        bottom: !_tabs
+            ? null
+            : PreferredSize(
+                preferredSize: const Size.fromHeight(48),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                  child: SegmentedButton<int>(
+                    showSelectedIcon: false,
+                    expandedInsets: EdgeInsets.zero,
+                    segments: [
+                      for (final (i, label) in [
+                        widget.collectionType == 'movies' ? '电影' : '节目',
+                        '风格',
+                        '工作室',
+                        '文件夹',
+                      ].indexed)
+                        ButtonSegment(
+                          value: i,
+                          label: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1)),
+                        ),
+                    ],
+                    selected: {_tab},
+                    onSelectionChanged: (value) {
+                      _tab = value.single;
+                      if (_scroll.hasClients) _scroll.jumpTo(0);
+                      _reset();
+                    },
+                  ),
+                ),
+              ),
+
         actions: [
-          PopupMenuButton<_Filter>(
-            icon: const Icon(Icons.filter_list),
-            initialValue: _filter,
-            onSelected: (f) {
-              _filter = f;
-              _reset();
-            },
-            itemBuilder: (_) => [for (final f in _Filter.values) PopupMenuItem(value: f, child: Text(f.label))],
-          ),
-          PopupMenuButton<_Sort>(
-            icon: const Icon(Icons.sort),
-            initialValue: _sort,
-            onSelected: (s) {
-              _sort = s;
-              _reset();
-            },
-            itemBuilder: (_) => [for (final s in _Sort.values) PopupMenuItem(value: s, child: Text(s.label))],
-          ),
+          if (!_facets && !_folders)
+            PopupMenuButton<_Filter>(
+              icon: const Icon(Icons.filter_list),
+              initialValue: _filter,
+              onSelected: (f) {
+                _filter = f;
+                _reset();
+              },
+              itemBuilder: (_) => [for (final f in _Filter.values) PopupMenuItem(value: f, child: Text(f.label))],
+            ),
+          if (!_facets)
+            PopupMenuButton<_Sort>(
+              icon: const Icon(Icons.sort),
+              initialValue: _sort,
+              onSelected: (s) {
+                _sort = s;
+                _reset();
+              },
+              itemBuilder: (_) => [for (final s in _Sort.values) PopupMenuItem(value: s, child: Text(s.label))],
+            ),
         ],
       ),
       body: _items.isEmpty && _error != null
@@ -215,6 +286,47 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             )
           : _items.isEmpty && !_loading && _total == 0
           ? const Center(child: Text('这里还没有内容'))
+          : _facets || _folders
+          ? ListView.builder(
+              controller: _scroll,
+              padding: EdgeInsets.only(bottom: navInset(context)),
+              itemCount: _items.length + (_loading ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (index == _items.length) return const Center(child: CircularProgressIndicator());
+                final item = _items[index];
+                final folder = item.type == 'Folder';
+                return ListTile(
+                  leading: Icon(
+                    _facets
+                        ? (_tab == 1 ? Icons.category_outlined : Icons.business)
+                        : folder
+                        ? Icons.folder_outlined
+                        : Icons.movie_outlined,
+                  ),
+                  title: Text(item.name),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    if (!_facets && !folder) {
+                      openItem(context, item);
+                      return;
+                    }
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => LibraryPage(
+                          id: folder ? item.id : widget.id,
+                          name: item.name,
+                          collectionType: widget.collectionType,
+                          genreId: _tab == 1 ? item.id : null,
+                          studioId: _tab == 2 ? item.id : null,
+                          folder: folder,
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            )
           : GridView.builder(
               controller: _scroll,
               padding: const EdgeInsets.all(16),

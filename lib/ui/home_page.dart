@@ -10,6 +10,15 @@ import '../state/session.dart';
 import 'widgets/common.dart';
 import 'widgets/glass.dart';
 
+final _countsProvider = FutureProvider.autoDispose((ref) async {
+  ref.watch(libraryChangeProvider);
+  final data = await requireClient(ref).getJson('/Items/Counts');
+  return {
+    for (final entry in const {'电影': 'MovieCount', '节目': 'SeriesCount', '集数': 'EpisodeCount'}.entries)
+      entry.key: int.tryParse(data[entry.value].toString()),
+  };
+});
+
 final _latestProvider = FutureProvider.autoDispose.family<List<BaseItem>, String>(
   (ref, id) => requireClient(ref).latestWithEpisodes(id),
 );
@@ -40,6 +49,7 @@ class HomePage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final home = ref.watch(homeProvider);
+    final counts = ref.watch(_countsProvider).value;
     final rec = ref.watch(recommendProvider);
     final name = ref.watch(sessionProvider)?.userName ?? '';
     return Scaffold(
@@ -48,6 +58,7 @@ class HomePage extends ConsumerWidget {
         onRefresh: () async {
           ref.invalidate(recommendProvider);
           ref.invalidate(_latestProvider);
+          ref.invalidate(_countsProvider);
           return ref.refresh(homeProvider.future);
         },
         child: AsyncBody(
@@ -75,9 +86,78 @@ class HomePage extends ConsumerWidget {
                 ...?rec.value?.map((r) => ItemRow(title: r.name, items: r.items)),
                 for (final l in h.latest) _LatestRow(l),
                 if (slides.isEmpty) const EmptyPanel(Icons.video_library_outlined, '媒体库还是空的，先在控制台导入影片'),
+                if (counts != null && counts.values.any((value) => value != null)) _LibraryTotals(counts),
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _LibraryTotals extends StatelessWidget {
+  const _LibraryTotals(this.counts);
+  final Map<String, int?> counts;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final gradient = LinearGradient(
+      colors: dark
+          ? const [Color(0xffff839b), Color(0xffc3a3ff), Color(0xff7abaff)]
+          : const [Color(0xffcc335b), Color(0xff8149bd), Color(0xff216bc9)],
+    );
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 24, 20, 14),
+          child: Row(
+            children: [
+              for (final entry in counts.entries)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: Glass(
+                      radius: 18,
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 10),
+                      child: Column(
+                        children: [
+                          SizedBox(
+                            height: 29,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: ShaderMask(
+                                blendMode: BlendMode.srcIn,
+                                shaderCallback: (bounds) => gradient.createShader(bounds),
+                                child: Text(
+                                  entry.value?.toString().replaceAllMapped(
+                                        RegExp(r'(\d)(?=(?:\d{3})+$)'),
+                                        (m) => '${m[1]},',
+                                      ) ??
+                                      '—',
+                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 21),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            entry.key,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

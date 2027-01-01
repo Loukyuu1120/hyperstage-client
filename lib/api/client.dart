@@ -221,6 +221,7 @@ class HyperStageClient {
     String sortOrder = 'Descending',
     String? filters,
     String? searchTerm,
+    String? studioId,
     String? genreId,
     String? tagId,
   }) async {
@@ -234,6 +235,7 @@ class HyperStageClient {
       'SortOrder': sortOrder,
       'Filters': ?filters,
       'SearchTerm': ?searchTerm,
+      'StudioIds': ?studioId,
       'GenreIds': ?genreId,
       'TagIds': ?tagId,
       'Fields': _fields,

@@ -18,14 +18,23 @@ class IsoStream {
   bool _closed = false;
   Uri? _direct;
   int _size = 0;
+  static const blockSize = 128 * 1024;
   final _blocks = <int, Uint8List>{};
   int _requests = 0;
+  int _ranges = 0;
+  int _retries = 0;
+  int _refreshes = 0;
+  final _opening = Stopwatch();
+  String get diagnostics =>
+      '原盘解析 ${(_opening.elapsedMilliseconds / 1000).toStringAsFixed(1)} 秒'
+      '\n区间请求 $_ranges 次 · 重试 $_retries 次 · 刷新直链 $_refreshes 次';
   late final List<Extent> _feature;
   late final int _length;
   final _path =
       '/${List.generate(16, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, "0")).join()}.m2ts';
 
   void close() {
+    _opening.stop();
     _closed = true;
     _http.close(force: true);
     _server?.close(force: true);
@@ -33,6 +42,7 @@ class IsoStream {
   }
 
   Future<Uri> open() async {
+    _opening.start();
     try {
       await _metadata(256 * sector, sector);
       _feature = await BlurayDisc(_metadata, _size).mainFeature();
@@ -45,10 +55,13 @@ class IsoStream {
       for (int i = 4; i < first.length; i += 192) {
         if (first[i] != 0x47) throw const FormatException('正片不是可直接读取的 M2TS');
       }
-      _blocks.clear();
+      // 保留已读取的正片首块供播放器反复探测，不保留目录和其他文件。
+      final firstKey = _feature.first.start ~/ blockSize * blockSize;
+      _blocks.removeWhere((key, _) => key != firstKey);
       final server = _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       if (_closed) throw StateError('播放已关闭');
       server.listen(_serve);
+      _opening.stop();
       return Uri(scheme: 'http', host: '127.0.0.1', port: server.port, path: _path);
     } catch (_) {
       close();
@@ -57,15 +70,34 @@ class IsoStream {
   }
 
   Future<HttpClientResponse> _range(int start, int count) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await _requestRange(start, count);
+      } catch (error) {
+        if (_closed || attempt >= 1 || (error is! IOException && error is! TimeoutException)) rethrow;
+        _retries++;
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+    }
+  }
+
+  Future<HttpClientResponse> _requestRange(int start, int count) async {
     var uri = _direct ?? entry;
     final last = start + count - 1;
     for (int n = 0; n < 7; n++) {
       if (_closed) throw StateError('已停止');
+      _ranges++;
       final req = await _http.getUrl(uri);
       req.followRedirects = false;
       req.headers.set('Range', 'bytes=$start-$last');
       req.headers.set('Accept-Encoding', 'identity');
-      final res = await req.close().timeout(const Duration(seconds: 18));
+      final res = await req.close().timeout(
+        const Duration(seconds: 18),
+        onTimeout: () {
+          req.abort();
+          throw TimeoutException('原盘区间请求超时');
+        },
+      );
       final location = res.headers.value('location');
       if (res.isRedirect && location != null) {
         await res.listen(null).cancel();
@@ -87,7 +119,11 @@ class IsoStream {
         }
       }
       await res.listen(null).cancel();
+      if ([408, 429, 500, 502, 503, 504].contains(res.statusCode)) {
+        throw HttpException('原盘区间暂时不可用 ${res.statusCode}');
+      }
       if (uri != entry && _direct != null && [401, 403, 404, 410].contains(res.statusCode)) {
+        _refreshes++;
         _direct = null;
         uri = entry;
         continue;
@@ -98,7 +134,6 @@ class IsoStream {
   }
 
   Future<Uint8List> _metadata(int offset, int count) async {
-    const blockSize = 128 * 1024;
     if (offset < 0 || count < 0 || (_size > 0 && offset + count > _size)) throw const FormatException('目录越界');
     final out = BytesBuilder(copy: false);
     while (count > 0) {
@@ -161,24 +196,50 @@ class IsoStream {
       res.headers.contentType = ContentType('video', 'mp2t');
       res.contentLength = end - start + 1;
       if (req.method == 'HEAD') return;
+      res.bufferOutput = false;
+      var disconnected = false;
+      res.done.then<void>(
+        (_) => disconnected = true,
+        onError: (Object _) {
+          disconnected = true;
+        },
+      );
       for (final e in discSlice(_feature, start, end - start + 1)) {
         int sent = 0, tries = 0;
+        final key = e.start ~/ blockSize * blockSize;
+        final cached = _blocks[key];
+        if (cached != null && e.start - key < cached.length) {
+          sent = min(cached.length - (e.start - key), e.length);
+          res.add(Uint8List.sublistView(cached, e.start - key, e.start - key + sent));
+          await res.flush();
+        }
         while (sent < e.length) {
+          if (disconnected || _closed) return;
+          final before = sent;
+          final count = min(e.length - sent, 64 * 1024 * 1024);
+          final input = await _range(e.start + sent, count);
+          var pending = 0;
           try {
-            final before = sent;
-            final input = await _range(e.start + sent, min(e.length - sent, 64 * 1024 * 1024));
-            await for (final chunk in input.timeout(const Duration(seconds: 25))) {
-              if (sent + chunk.length > e.length) throw const FormatException('原盘响应过长');
+            await for (final chunk in input.timeout(const Duration(seconds: 15))) {
+              if (disconnected || _closed) return;
+              if (sent - before + chunk.length > count) throw const FormatException('原盘响应过长');
               res.add(chunk);
               sent += chunk.length;
-              await res.flush();
+              pending += chunk.length;
+              // 首包立即发出，随后有界等待下游，避免每个网络分片都暂停上游。
+              if (sent == chunk.length || pending >= 256 * 1024) {
+                await res.flush();
+                pending = 0;
+              }
             }
             if (sent == before) throw const HttpException('原盘流提前结束');
             tries = 0;
-          } on TimeoutException {
-            if (++tries > 1) rethrow;
-          } on HttpException {
-            if (++tries > 1) rethrow;
+          } catch (error) {
+            if (_closed || disconnected || (error is! IOException && error is! TimeoutException) || ++tries > 2) {
+              rethrow;
+            }
+            _retries++;
+            await Future<void>.delayed(Duration(milliseconds: 250 * tries));
           }
         }
       }

@@ -13,15 +13,14 @@ import Accelerate
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  private var levels: StageLevels?
   private var hdr: NativeHDR?
   private var pip: StagePiP?
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "StagePiP") {
-      levels = StageLevels(registrar.messenger())
-      pip = StagePiP(registrar.messenger())
+      let controls = StageLevels(registrar.messenger())
+      pip = StagePiP(registrar.messenger(), levels: controls)
       hdr = NativeHDR(registrar.messenger())
       registrar.register(StageRouteFactory(), withId: "hyperstage/route")
     }
@@ -29,51 +28,77 @@ import Accelerate
 }
 
 
-private final class StageLevels {
+private final class StageLevels: NSObject {
   private let channel: FlutterMethodChannel
-  private let volume = MPVolumeView(frame: CGRect(x: -300, y: -100, width: 240, height: 40))
-  private var cleanup: DispatchWorkItem?
+  private var volume: MPVolumeView?
+  private var readyAt = 0.0
+  private var attached = false
 
   init(_ messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "hyperstage/levels", binaryMessenger: messenger)
-    volume.isAccessibilityElement = false
-    volume.accessibilityElementsHidden = true
+    super.init()
+    NotificationCenter.default.addObserver(self, selector: #selector(prepare),
+      name: UIApplication.didBecomeActiveNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(suspend),
+      name: UIApplication.willResignActiveNotification, object: nil)
     channel.setMethodCallHandler { [weak self] call, result in
-      guard let self = self,
-            let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-              .filter({ $0.activationState == .foregroundActive }).flatMap({ $0.windows })
-              .first(where: { $0.isKeyWindow }) else {
-        result(FlutterError(code: "unavailable", message: nil, details: nil)); return
-      }
+      guard let self = self else { result(nil); return }
       let level = (call.arguments as? NSNumber).map { min(1.0, max(0.0, $0.doubleValue)) }
       switch call.method {
       case "brightness":
-        let screen = window.windowScene?.screen ?? UIScreen.main
+        // Brightness belongs to the screen even while the key window changes.
+        guard UIApplication.shared.applicationState != .background else { result(nil); return }
+        let screen = self.window?.windowScene?.screen ?? UIScreen.main
         if let level = level { screen.brightness = CGFloat(level) }
         result(Double(screen.brightness))
       case "volume":
-        if self.volume.superview !== window {
-          window.addSubview(self.volume)
-          self.volume.layoutIfNeeded()
+        self.prepare()
+        guard let view = self.volume, view.window != nil,
+              ProcessInfo.processInfo.systemUptime >= self.readyAt,
+              let slider = view.subviews.compactMap({ $0 as? UISlider }).first, slider.isEnabled else {
+          result(FlutterError(code: "unavailable", message: nil, details: nil)); return
         }
-        self.cleanup?.cancel()
-        let remove = DispatchWorkItem { [weak self] in self?.volume.removeFromSuperview() }
-        self.cleanup = remove
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: remove)
+        // Read the same route's live slider on every gesture, including after hardware key changes.
         if let level = level {
-          guard let slider = self.volume.subviews.compactMap({ $0 as? UISlider }).first, slider.isEnabled else {
-            result(FlutterError(code: "unavailable", message: nil, details: nil)); return
-          }
           slider.setValue(Float(level), animated: false)
           slider.sendActions(for: .valueChanged)
           slider.sendActions(for: .touchUpInside)
-          result(Double(slider.value))
-        } else {
-          result(Double(AVAudioSession.sharedInstance().outputVolume))
         }
+        result(Double(slider.value))
       default: result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  private var window: UIWindow? {
+    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      .filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
+      .flatMap { $0.windows }
+      .filter { !$0.isHidden && $0.windowLevel == .normal && $0.rootViewController != nil }
+    return windows.first(where: { $0.isKeyWindow }) ?? windows.first
+  }
+
+  func setAttached(_ value: Bool) {
+    attached = value
+    if value { prepare() } else { suspend() }
+  }
+
+  @objc private func suspend() {
+    volume?.removeFromSuperview()
+    volume = nil
+  }
+
+  @objc private func prepare() {
+    guard attached, UIApplication.shared.applicationState == .active,
+          let host = window, volume?.window !== host else { return }
+    suspend()
+    let view = MPVolumeView(frame: CGRect(x: -300, y: 0, width: 240, height: 44))
+    view.accessibilityElementsHidden = true
+    host.addSubview(view)
+    view.layoutIfNeeded()
+    volume = view
+    // UIKit synchronizes the initial slider value asynchronously.
+    readyAt = ProcessInfo.processInfo.systemUptime + 0.08
   }
 }
 
@@ -97,6 +122,7 @@ private final class StageRoutePicker: NSObject, FlutterPlatformView {
 
 private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
   private let channel: FlutterMethodChannel
+  private let levels: StageLevels
   private let layer = AVSampleBufferDisplayLayer()
   private var controller: AVPictureInPictureController?
   private var playing = false
@@ -109,7 +135,8 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
   private var generation = 0
   private let pending = DispatchSemaphore(value: 1)
 
-  init(_ messenger: FlutterBinaryMessenger) {
+  init(_ messenger: FlutterBinaryMessenger, levels: StageLevels) {
+    self.levels = levels
     channel = FlutterMethodChannel(name: "hyperstage/pip", binaryMessenger: messenger)
     super.init()
     channel.setMethodCallHandler { [weak self] call, result in
@@ -118,6 +145,7 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
       case "attach":
         self.attached = true
         self.attach()
+        self.levels.setAttached(true)
       case "playing":
         self.playing = call.arguments as? Bool ?? false
         if self.playing && self.attached { self.attach() }
@@ -257,6 +285,7 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
   }
 
   private func detach() {
+    levels.setAttached(false)
     attached = false
     completeStart(false)
     generation += 1

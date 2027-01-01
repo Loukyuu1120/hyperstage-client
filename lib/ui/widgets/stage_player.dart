@@ -44,6 +44,7 @@ class StagePlayerView extends StatefulWidget {
     this.sourceMarksHint = const [],
     this.routeMark,
     this.disc = false,
+    this.discDiagnostics,
     this.offset = Duration.zero,
     this.fullDuration,
     this.seekDisc,
@@ -63,6 +64,7 @@ class StagePlayerView extends StatefulWidget {
   final List<String> sourceMarksHint;
   final String? routeMark;
   final bool disc;
+  final String? Function()? discDiagnostics;
   final Duration offset;
   final Duration? fullDuration;
   final ValueChanged<Duration>? seekDisc;
@@ -95,7 +97,7 @@ class StagePlayerView extends StatefulWidget {
   State<StagePlayerView> createState() => _StagePlayerViewState();
 }
 
-class _StagePlayerViewState extends State<StagePlayerView> {
+class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingObserver {
   bool _shown = true;
   bool _choosing = false;
   bool _locked = false;
@@ -342,10 +344,8 @@ class _StagePlayerViewState extends State<StagePlayerView> {
       },
       onError: (code) {
         if (!mounted) return;
-        if (brightness && code == 'permission') {
+        if (Platform.isAndroid && brightness && code == 'permission') {
           _brightnessPermission();
-        } else {
-          _message('$label 调节不可用，请使用系统控制中心');
         }
       },
     );
@@ -378,7 +378,16 @@ class _StagePlayerViewState extends State<StagePlayerView> {
     _levels?.adjust(-d.delta.dy / context.size!.height * 1.4);
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) return;
+    _levels?.cancel();
+    _levels = null;
+    if (_verticalActive && mounted) _finish();
+  }
+
   void _finish() {
+    if (_verticalActive) _levels?.end();
     _verticalActive = false;
     setState(() {
       _hud = null;
@@ -390,6 +399,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (_name.isNotEmpty) _lookup();
 
     _subs.add(
@@ -420,6 +430,7 @@ class _StagePlayerViewState extends State<StagePlayerView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _hide?.cancel();
     _infoTimer?.cancel();
     _levels?.cancel();
@@ -540,6 +551,12 @@ class _StagePlayerViewState extends State<StagePlayerView> {
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white),
               ),
+              if (widget.discDiagnostics?.call() case final String report)
+                Text(
+                  report,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70),
+                ),
               if (_info.speed.isNotEmpty) Text('读取速度  ${_info.speed}', style: const TextStyle(color: Colors.white70)),
               if (widget.color.signal.hdr)
                 const Text(
@@ -963,7 +980,10 @@ class _StagePlayerViewState extends State<StagePlayerView> {
             onVerticalDragCancel: _locked
                 ? null
                 : () {
-                    if (_verticalActive) _finish();
+                    if (_verticalActive) {
+                      _levels?.cancel();
+                      _finish();
+                    }
                   },
             onDoubleTap: _locked ? null : () => p.playOrPause(),
           ),

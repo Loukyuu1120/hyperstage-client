@@ -3,6 +3,7 @@ import 'package:media_kit/media_kit.dart';
 import 'dart:convert';
 
 import 'package:hyperstage/state/disc_audio.dart';
+import 'package:hyperstage/state/disc_progress.dart';
 
 import 'dart:io';
 import 'dart:typed_data';
@@ -78,6 +79,56 @@ Uint8List fixture() {
 }
 
 void main() {
+  test('蜘蛛侠原盘：跳过 273 分钟菜单，选中 145 分钟正片，不扫描更短花絮', () async {
+    final lengths = {'00020': 400000000, '00800': 87200000000};
+    final result = await selectBlurayTitle([
+      (ticks: 273 * 60 * 45000, ids: ['00020']),
+      (ticks: 145 * 60 * 45000, ids: ['00800']),
+      (ticks: 300 * 45000, ids: ['extra']),
+    ], (id) async => lengths[id]!);
+    expect(result, ['00800']);
+  });
+
+  test('时长相近时优先完整大文件；全部是低码率菜单时拒绝直读', () async {
+    expect(
+      await selectBlurayTitle([
+        (ticks: 60 * 45000, ids: ['a', 'b']),
+        (ticks: 59 * 45000, ids: ['main']),
+      ], (id) async => id == 'main' ? 50000000 : 10000000),
+      ['main'],
+    );
+    expect(
+      await selectBlurayTitle([
+        (ticks: 450000, ids: ['menu']),
+      ], (_) async => 1000),
+      isEmpty,
+    );
+  });
+
+  test('已识别视频但时间轴卡死时保留续播点，暂停和正常播放不降级', () {
+    const resume = Duration(seconds: 99);
+    final progress = DiscProgress(resume);
+    bool tick(int seconds, {bool playing = true}) =>
+        progress.stalled(Duration(seconds: seconds), playing: playing, completed: false);
+    for (int i = 0; i < 24; i++) {
+      expect(tick(0), isFalse);
+    }
+    expect(tick(0), isTrue);
+    expect(progress.restartAt, resume);
+    for (int i = 1; i < 50; i++) {
+      expect(tick(i), isFalse);
+    }
+    for (int i = 0; i < 40; i++) {
+      expect(tick(49, playing: false), isFalse);
+    }
+    expect(tick(459), isFalse);
+    for (int i = 0; i < 24; i++) {
+      expect(tick(459), isFalse);
+    }
+    expect(tick(459), isTrue);
+    expect(progress.restartAt, const Duration(seconds: 459));
+  });
+
   test('ISO 识别和兼容 URL 保留版本、会话和秒级进度', () {
     final c = HyperStageClient(baseUrl: 'http://localhost:8098', deviceId: 'device', deviceName: 'test', token: 'a+b');
     expect(MediaSource({'Container': 'ISO'}).isIso, isTrue);
@@ -125,6 +176,9 @@ void main() {
       return r.fold<List<int>>([], (a, b) => a..addAll(b));
     }
 
+    final metadataRequests = requests.length;
+    expect(await range('bytes=0-959', 206), data.sublist(620 * sector, 620 * sector + 960));
+    expect(requests.length, metadataRequests);
     expect(await range('bytes=1919-1920', 206), [55, 66]);
     expect((await range('bytes=-10', 206)).length, 10);
     await range('bytes=4000-', 416);
@@ -135,6 +189,46 @@ void main() {
       if (r.uri.path == '/cdn') expect(r.uri.query, isEmpty);
     }
   });
+  test('115 短暂 503 和过期直链 403 后从原偏移刷新，短响应不丢字节', () async {
+    final data = fixture();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    int redirects = 0, attempts = 0;
+    server.listen((req) async {
+      if (req.uri.path == '/entry') {
+        await req.response.redirect(Uri.parse('/cdn${++redirects}'));
+        return;
+      }
+      final pair = req.headers.value('range')!.substring(6).split('-').map(int.parse).toList();
+      final start = pair.first;
+      if (start >= 820 * sector && ++attempts <= 2) {
+        req.response.statusCode = attempts == 1 ? 503 : 403;
+        await req.response.close();
+        return;
+      }
+      final end = start >= 820 * sector ? (start + 511).clamp(start, pair.last) : pair.last;
+      req.response.statusCode = 206;
+      req.response.headers.set('content-range', 'bytes $start-$end/${data.length}');
+      req.response.add(data.sublist(start, end + 1));
+      await req.response.close();
+    });
+    final stream = IsoStream(Uri.parse('http://127.0.0.1:${server.port}/entry'));
+    addTearDown(stream.close);
+    final uri = await stream.open();
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final res = await (await client.getUrl(uri)).close();
+    final bytes = await res.fold<List<int>>([], (a, b) => a..addAll(b));
+    expect(bytes, [
+      ...data.sublist(620 * sector, 620 * sector + 1920),
+      ...data.sublist(820 * sector, 820 * sector + 1920),
+    ]);
+    expect(redirects, 2);
+    expect(attempts, 6);
+    expect(stream.diagnostics, contains('重试 1 次 · 刷新直链 1 次'));
+    expect(stream.diagnostics, isNot(contains('http')));
+  });
+
   test('忽略 Range 的直链不下载整个镜像', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

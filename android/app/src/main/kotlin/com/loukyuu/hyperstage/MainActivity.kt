@@ -36,6 +36,10 @@ class MainActivity : FlutterActivity() {
             try {
                 val value = (call.arguments as? Number)?.toDouble()?.coerceIn(0.0, 1.0)
                 when (call.method) {
+                    "cast" -> {
+                        startActivity(Intent(Settings.ACTION_CAST_SETTINGS))
+                        result.success(null)
+                    }
                     "settings" -> {
                         startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
                         result.success(null)

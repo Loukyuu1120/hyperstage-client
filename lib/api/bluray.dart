@@ -94,8 +94,7 @@ class BlurayDisc {
     final playlist = dirs['PLAYLIST'];
     if (playlist != null) {
       final lists = await _directory(playlist);
-      int longest = 0;
-      List<String> selected = [];
+      final candidates = <({int ticks, List<String> ids})>[];
       final keys = lists.keys.where((k) => k.endsWith('.MPLS')).toList()..sort();
       _check(keys.length <= 256);
       for (final key in keys) {
@@ -106,7 +105,7 @@ class BlurayDisc {
         final count = b.getUint16(p + 6);
         _check(count <= 2048);
         int off = p + 10, duration = 0;
-        final ids = <String>[];
+        final ids = <String>{};
         for (int i = 0; i < count; i++) {
           final len = b.getUint16(off);
           _check(len >= 20 && off + 2 + len <= data.length);
@@ -115,18 +114,24 @@ class BlurayDisc {
             duration = 0;
             break;
           }
-          if (!ids.contains(id)) duration += b.getUint32(off + 18) - b.getUint32(off + 14);
-          ids.add(id);
+          final ticks = b.getUint32(off + 18) - b.getUint32(off + 14);
+          if (ticks <= 0) {
+            duration = 0;
+            break;
+          }
+          if (ids.add(id)) duration += ticks;
           off += len + 2;
         }
-        if (duration > longest) {
-          longest = duration;
-          selected = ids;
-        }
+        if (duration > 0) candidates.add((ticks: duration, ids: ids.toList()));
       }
+      final selected = await selectBlurayTitle(candidates, (id) async {
+        final parts = await _file(clips[id]!);
+        return parts.fold<int>(0, (n, e) => n + e.length);
+      });
       // 多段拼接需要处理剪辑点和时间戳，交给服务器的原盘接口。
       if (selected.length > 1) throw const FormatException('多段蓝光播放列表');
-      if (selected.length == 1) return _file(clips[selected.single]!);
+      if (selected.isNotEmpty) return _file(clips[selected.single]!);
+      if (candidates.isNotEmpty) throw const FormatException('未找到可信的正片播放列表');
     }
     _check(files.isNotEmpty && files.length <= 256);
     List<Extent> best = [];
@@ -211,4 +216,36 @@ class BlurayDisc {
     }
     return out;
   }
+}
+
+/// MPLS 时间单位为 1/45000 秒。优先检查最长的一组，避免逐个读取所有花絮的文件表。
+Future<List<String>> selectBlurayTitle(
+  List<({int ticks, List<String> ids})> titles,
+  Future<int> Function(String) clipSize,
+) async {
+  const hz = 45000;
+  const minBytesPerSecond = 125000;
+  final sorted = [...titles]..sort((a, b) => b.ticks.compareTo(a.ticks));
+  final sizes = <String, int>{};
+  int i = 0;
+  while (i < sorted.length) {
+    final minimum = sorted[i].ticks - 2 * hz;
+    List<String> best = [];
+    var largest = 0;
+    while (i < sorted.length && sorted[i].ticks >= minimum) {
+      final title = sorted[i++];
+      var bytes = 0;
+      for (final id in title.ids) {
+        bytes += sizes[id] ??= await clipSize(id);
+      }
+      // 菜单背景和静帧可能声明数小时的时长，不能仅按时长选片。
+      if (bytes * hz < title.ticks * minBytesPerSecond) continue;
+      if (bytes > largest || (bytes == largest && title.ids.length < best.length)) {
+        best = title.ids;
+        largest = bytes;
+      }
+    }
+    if (best.isNotEmpty) return best;
+  }
+  return [];
 }

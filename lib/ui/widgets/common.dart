@@ -1,3 +1,4 @@
+import 'item_actions.dart';
 import '../player_page.dart';
 import 'playback_host.dart';
 
@@ -179,6 +180,12 @@ class PosterCard extends ConsumerWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: () => openItem(context, item),
+        onLongPress: !item.isPlayable && item.type != 'Series' && item.type != 'Season'
+            ? null
+            : () {
+                final box = context.findRenderObject() as RenderBox;
+                itemActions(context, ref, item, point: box.localToGlobal(box.size.center(Offset.zero)));
+              },
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

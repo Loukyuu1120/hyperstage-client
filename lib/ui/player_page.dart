@@ -17,6 +17,7 @@ import '../state/session.dart';
 import '../state/online.dart' show preferencesProvider;
 import '../state/playback_options.dart';
 import '../state/disc_audio.dart';
+import '../state/disc_progress.dart';
 import '../state/video_color.dart';
 import 'widgets/stage_player.dart';
 import 'widgets/common.dart';
@@ -24,8 +25,9 @@ import 'widgets/episode_panel.dart';
 
 /// 媒体库的播放页。放映台不转码，原文件直接交给 libmpv 解，HEVC、DTS、TrueHD、MKV 都能放。
 class PlayerPage extends ConsumerStatefulWidget {
-  const PlayerPage({super.key, required this.itemId, this.startTicks = 0});
+  const PlayerPage({super.key, required this.itemId, this.startTicks = 0, this.sourceId});
   final String itemId;
+  final String? sourceId;
   final int startTicks;
 
   @override
@@ -62,6 +64,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   StreamSubscription<bool>? _done;
   StreamSubscription<int?>? _videoReady;
   IsoStream? _disc;
+  String? _discReport;
+  String? _discDiagnostics() => _disc?.diagnostics ?? _discReport;
+  void _recordDisc(String reason) {
+    if (_disc != null) _discReport = '${_disc!.diagnostics}\n切换原因 · $reason';
+  }
+
   Map<String, dynamic>? _iso;
   int? _audioId;
   bool _keepHevc = true;
@@ -115,6 +123,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           if (!mounted || request != _request) return;
         }
       }
+      _recordDisc('无有效音频输出');
       await _open(src, from, relay: true, keepHevc: !_color.signal.hdr);
       return;
     }
@@ -174,7 +183,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   void _retryDisc() {
     final src = _source;
-    if (src != null) _open(src, _position, relay: true, keepHevc: _iso == null ? false : _keepHevc);
+    if (src != null) _open(src, _position, relay: true, keepHevc: _keepHevc);
   }
 
   @override
@@ -192,6 +201,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       if (!d || !mounted || _opening || _source == null) return;
       if (_source!.isIso && _discDuration > Duration.zero && _position + const Duration(seconds: 8) < _discDuration) {
         if (_disc != null) {
+          _recordDisc('正片提前中断');
           _retryDisc();
         } else {
           setState(() => _error = '原盘视频提前中断');
@@ -264,7 +274,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             .catchError((_) {});
       }
       _options.scope = 'library.${item.seriesId ?? id}.${item.seasonId ?? item.parentIndexNumber ?? 0}';
-      await _open(info.sources.first, _options.start(Duration(microseconds: startTicks ~/ 10), _discDuration));
+      final selected = id == widget.itemId && widget.sourceId != null
+          ? info.sources.where((source) => source.id == widget.sourceId).firstOrNull
+          : info.sources.first;
+      if (selected == null) throw ApiError('所选版本已不可用');
+      await _open(selected, _options.start(Duration(microseconds: startTicks ~/ 10), _discDuration));
     } catch (e) {
       if (mounted && request == _request) setState(() => _error = '$e');
     }
@@ -290,6 +304,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     final request = ++_request;
     bool current() => mounted && request == _request;
     final same = src.id == _source?.id;
+    if (!same || !relay) _discReport = null;
     if (!automatic) _triedAudio.clear();
     final keep = keepHevc ?? (same && relay ? _keepHevc : true);
     final saved = same && relay && keep == _keepHevc ? _iso : null;
@@ -321,7 +336,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           final disc = _disc = IsoStream(Uri.parse(url));
           try {
             url = (await disc.open().timeout(const Duration(seconds: 30))).toString();
-          } catch (_) {
+          } catch (error) {
+            if (current()) {
+              _recordDisc(error is TimeoutException ? '读取原盘目录超时' : '直读探测失败（${error.runtimeType}）');
+            }
             disc.close();
             if (!current()) return;
             _disc = null;
@@ -329,7 +347,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         }
         if (!current()) return;
         if (_disc == null) {
-          setState(() => _notice = '正在通过放映台读取原盘正片…');
+          setState(() => _notice = keep ? '正在通过放映台读取原盘正片，保留原视频…' : '正在通过放映台转换原盘视频…');
           _keepHevc = keep;
           Map<String, dynamic> info;
           try {
@@ -356,6 +374,21 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             if (_disc != null) unawaited(_prepareDirectTracks(request));
             _audioCheck = Timer(const Duration(seconds: 5), () => _discSound(request, src));
             _watchdog?.cancel();
+            if (_disc != null) {
+              final progress = DiscProgress(start);
+              _watchdog = Timer.periodic(const Duration(seconds: 1), (timer) {
+                if (!current() || _disc == null) {
+                  timer.cancel();
+                  return;
+                }
+                final state = _player.state;
+                if (progress.stalled(state.position, playing: state.playing, completed: state.completed)) {
+                  timer.cancel();
+                  _recordDisc('播放进度停滞 25 秒');
+                  unawaited(_open(src, progress.restartAt, relay: true, keepHevc: true));
+                }
+              });
+            }
             setState(() {
               _notice = null;
               _error = null;
@@ -366,6 +399,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         _watchdog = Timer(Duration(seconds: _disc == null ? 95 : 25), () {
           if (!current() || !_opening) return;
           if (_disc != null) {
+            _recordDisc('25 秒内未识别视频');
             _open(src, start, relay: true);
           } else {
             setState(() {
@@ -384,6 +418,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       if (!current()) return;
       _watchdog?.cancel();
       if (_disc != null) {
+        _recordDisc('播放器打开失败');
         await _open(src, start, relay: true);
         return;
       }
@@ -498,6 +533,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               canSkip: () => mounted && _started && !_opening && _source != null,
               color: _color,
               disc: _source?.isIso == true,
+              discDiagnostics: _source?.isIso == true ? _discDiagnostics : null,
               routeMark: _disc != null
                   ? 'ISO 直读'
                   : _iso != null

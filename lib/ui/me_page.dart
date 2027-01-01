@@ -1,3 +1,5 @@
+import 'download_page.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -87,6 +89,11 @@ class MePage extends ConsumerWidget {
             child: Panel(
               child: Column(
                 children: [
+                  ListTile(
+                    leading: const Icon(Icons.download_outlined),
+                    title: const Text('下载管理'),
+                    onTap: () => openDownloads(context),
+                  ),
                   ListTile(
                     leading: const Icon(Icons.chat_bubble_outline),
                     title: const Text('弹幕 API'),
