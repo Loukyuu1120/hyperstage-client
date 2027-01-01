@@ -135,6 +135,10 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   double? _heldRate;
   Offset? _tapAt;
   MediaSegment? _segment;
+  bool _tracksApplied = false;
+  Duration? _resumedFrom;
+  Timer? _resumeTimer;
+  bool _durationSeen = false;
   final _dismissed = <MediaSegment>{};
   int _origin = 0;
   double _distance = 0;
@@ -432,11 +436,53 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
         }
       }),
     );
+    _subs.add(p.stream.tracks.listen((_) => _applyTrackMemory()));
+    _subs.add(p.stream.duration.listen((d) {
+      if (_durationSeen || d <= Duration.zero || !mounted) return;
+      _durationSeen = true;
+      // 从中间开始放的，提示一下从哪里接着放，给个「从头播放」
+      final from = _position;
+      if (from > const Duration(seconds: 20) && _duration - from > const Duration(seconds: 30)) {
+        setState(() => _resumedFrom = from);
+        _resumeTimer = Timer(const Duration(seconds: 7), () {
+          if (mounted) setState(() => _resumedFrom = null);
+        });
+      }
+    }));
     _subs.add(p.stream.buffering.listen((_) => mounted ? setState(() {}) : null));
     _subs.add(p.stream.rate.listen((_) => mounted ? setState(() {}) : null));
     _readInfo();
     _infoTimer = Timer.periodic(const Duration(seconds: 2), (_) => _readInfo());
     _bumpHide();
+  }
+
+  static String _trackKey(String? lang, String? title) => '${lang ?? ''}|${title ?? ''}';
+
+  /// 换集时沿用上一集选的音轨和字幕：先找语言和标题都一样的，再找语言一样的。
+  void _applyTrackMemory() {
+    if (_tracksApplied || widget.disc || !mounted) return;
+    final tracks = p.state.tracks;
+    if (tracks.audio.length <= 2 && tracks.subtitle.length <= 2) return; // 还没读到轨道（只有 auto/no）
+    _tracksApplied = true;
+    T? pick<T>(List<T> list, String? saved, String? Function(T) lang, String? Function(T) title) {
+      if (saved == null || !saved.contains('|')) return null;
+      final parts = saved.split('|');
+      final l = parts[0], t = parts.sublist(1).join('|');
+      return list.where((x) => (lang(x) ?? '') == l && (title(x) ?? '') == t).firstOrNull ??
+          (l.isEmpty ? null : list.where((x) => (lang(x) ?? '') == l).firstOrNull);
+    }
+
+    final audio = tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').toList();
+    final a = pick(audio, options.track('audio'), (t) => t.language, (t) => t.title);
+    if (a != null && a.id != p.state.track.audio.id) p.setAudioTrack(a);
+    final savedSub = options.track('subtitle');
+    if (savedSub == 'off') {
+      p.setSubtitleTrack(SubtitleTrack.no());
+    } else {
+      final subs = tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').toList();
+      final s = pick(subs, savedSub, (t) => t.language, (t) => t.title);
+      if (s != null && s.id != p.state.track.subtitle.id) p.setSubtitleTrack(s);
+    }
   }
 
   void _watchSegment() {
@@ -510,6 +556,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _hudTimer?.cancel();
+    _resumeTimer?.cancel();
     if (_heldRate != null) p.setRate(_heldRate!);
     _hide?.cancel();
     _infoTimer?.cancel();
@@ -813,7 +860,10 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
         PlayerMenuItem(
           _trackLabel(list[i].title, list[i].language, list[i].codec, i),
           list[i].id == cur,
-          () => p.setAudioTrack(list[i]),
+          () {
+            p.setAudioTrack(list[i]);
+            options.setTrack('audio', _trackKey(list[i].language, list[i].title));
+          },
         ),
     ]);
   }
@@ -831,12 +881,18 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
             _message('外挂字幕加载失败');
           }),
         ),
-      PlayerMenuItem('关闭字幕', cur == 'no', () => p.setSubtitleTrack(SubtitleTrack.no())),
+      PlayerMenuItem('关闭字幕', cur == 'no', () {
+        p.setSubtitleTrack(SubtitleTrack.no());
+        options.setTrack('subtitle', 'off');
+      }),
       for (var i = 0; i < list.length; i++)
         PlayerMenuItem(
           _trackLabel(list[i].title, list[i].language, list[i].codec, i),
           list[i].id == cur,
-          () => p.setSubtitleTrack(list[i]),
+          () {
+            p.setSubtitleTrack(list[i]);
+            options.setTrack('subtitle', _trackKey(list[i].language, list[i].title));
+          },
         ),
     ]);
   }
@@ -1094,6 +1150,19 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
               child: _locked ? _lockedLayer() : _controls(playing),
             ),
           ),
+          if (_resumedFrom != null && !_locked)
+            Positioned(
+              left: 24 + MediaQuery.paddingOf(context).left,
+              bottom: MediaQuery.paddingOf(context).bottom + (_shown ? 150 : 40),
+              child: _ResumeChip(
+                from: _fmt(_resumedFrom!),
+                onRestart: () {
+                  _resumeTimer?.cancel();
+                  setState(() => _resumedFrom = null);
+                  _seek(Duration.zero);
+                },
+              ),
+            ),
           if (_segment != null && !_locked)
             Positioned(
               right: 24 + MediaQuery.paddingOf(context).right,
@@ -1363,5 +1432,30 @@ class _SkipButton extends StatelessWidget {
             ]),
           ),
         ),
+      );
+}
+
+class _ResumeChip extends StatelessWidget {
+  const _ResumeChip({required this.from, required this.onRestart});
+  final String from;
+  final VoidCallback onRestart;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(color: Colors.white24),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Text('已从 $from 接着放', style: const TextStyle(color: Colors.white, fontSize: 14)),
+          const SizedBox(width: 6),
+          TextButton(
+            onPressed: onRestart,
+            style: TextButton.styleFrom(foregroundColor: const Color(0xFFB9ABFF), visualDensity: VisualDensity.compact),
+            child: const Text('从头播放'),
+          ),
+        ]),
       );
 }

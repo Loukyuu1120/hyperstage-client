@@ -46,6 +46,10 @@ class PlaybackOptions {
   bool enabled(bool intro) => prefs.getBool(key('$scope.skip.$intro')) ?? false;
   void toggle(bool intro) => prefs.setBool(key('$scope.skip.$intro'), !enabled(intro));
 
+  /// 上次在这部剧（scope）里选的音轨、字幕：「语言|标题」，字幕关掉记成 off。
+  String? track(String kind) => prefs.getString(key('$scope.track.$kind'));
+  void setTrack(String kind, String value) => prefs.setString(key('$scope.track.$kind'), value);
+
   Duration start(Duration resume, [Duration? length]) {
     final intro = mark(true);
     if (!enabled(true) || resume >= intro || (length != null && length > Duration.zero && intro >= length)) {
