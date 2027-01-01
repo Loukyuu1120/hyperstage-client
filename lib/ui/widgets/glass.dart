@@ -318,13 +318,36 @@ class GlassNavRail extends StatelessWidget {
 }
 
 class StageBar extends StatelessWidget implements PreferredSizeWidget {
-  const StageBar({super.key, this.overlay = false});
+  const StageBar({super.key, this.overlay = false, this.glass = false});
   final bool overlay;
+
+  /// 页面内容从顶栏下面滚过时，顶栏是一条毛玻璃（配合 Scaffold 的 extendBodyBehindAppBar）
+  final bool glass;
   @override
   Size get preferredSize => const Size.fromHeight(56);
 
   @override
   Widget build(BuildContext context) {
+    final bar = _bar(context);
+    if (!glass) return bar;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return ClipRect(
+      child: BackdropFilter(
+        filter: Glass.filter(24),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: (dark ? const Color(0xFF0D0D11) : Colors.white).withValues(alpha: .72),
+            border: Border(
+              bottom: BorderSide(color: (dark ? Colors.white : Colors.black).withValues(alpha: .07), width: .6),
+            ),
+          ),
+          child: bar,
+        ),
+      ),
+    );
+  }
+
+  Widget _bar(BuildContext context) {
     final color = overlay ? Colors.white : Theme.of(context).colorScheme.onSurface;
     return SafeArea(
       bottom: false,

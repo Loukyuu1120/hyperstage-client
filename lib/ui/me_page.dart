@@ -29,9 +29,10 @@ class MePage extends ConsumerWidget {
     final avatar = ref.watch(_avatarProvider).value;
     final recent = history?.items ?? const [];
     return Scaffold(
-      appBar: const StageBar(),
+      extendBodyBehindAppBar: true,
+      appBar: const StageBar(glass: true),
       body: ListView(
-        padding: EdgeInsets.only(bottom: navInset(context)),
+        padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + 56, bottom: navInset(context)),
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
