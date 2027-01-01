@@ -300,7 +300,7 @@ class OnlineCardView extends StatelessWidget {
     final onImage = source.isVideo && card.remarks.isNotEmpty;
     return SizedBox(
       width: width,
-      child: GestureDetector(
+      child: PressScale(child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => context.push('/online/${Uri.encodeComponent(source.id)}/${Uri.encodeComponent(card.id)}'),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -329,7 +329,7 @@ class OnlineCardView extends StatelessWidget {
           if (!onImage && card.remarks.isNotEmpty)
             Text(card.remarks, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ]),
-      ),
+      )),
     );
   }
 }

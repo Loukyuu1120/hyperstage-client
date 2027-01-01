@@ -128,7 +128,7 @@ class _ViewTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(clientProvider);
     final count = ref.watch(_libraryCountProvider(view.id)).value;
-    return Material(
+    return PressScale(child: Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -178,7 +178,7 @@ class _ViewTile extends ConsumerWidget {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 

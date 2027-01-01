@@ -170,6 +170,44 @@ SliverGridDelegate posterGrid(BuildContext context, double available, {bool wide
   );
 }
 
+/// 按下时轻轻缩小一点，松手弹回，手指一滑（在滚动）就不缩
+class PressScale extends StatefulWidget {
+  const PressScale({super.key, required this.child, this.scale = .96});
+  final Widget child;
+  final double scale;
+
+  @override
+  State<PressScale> createState() => _PressScaleState();
+}
+
+class _PressScaleState extends State<PressScale> {
+  bool _down = false;
+  Offset _start = Offset.zero;
+
+  void _set(bool v) {
+    if (_down != v && mounted) setState(() => _down = v);
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (e) {
+      _start = e.position;
+      _set(true);
+    },
+    onPointerMove: (e) {
+      if ((e.position - _start).distance > 8) _set(false);
+    },
+    onPointerUp: (_) => _set(false),
+    onPointerCancel: (_) => _set(false),
+    child: AnimatedScale(
+      scale: _down ? widget.scale : 1,
+      duration: Duration(milliseconds: _down ? 90 : 160),
+      curve: Curves.easeOut,
+      child: widget.child,
+    ),
+  );
+}
+
 class PosterCard extends ConsumerWidget {
   const PosterCard(this.item, {super.key, this.width = 112, this.wide = false});
   final BaseItem item;
@@ -192,145 +230,147 @@ class PosterCard extends ConsumerWidget {
         : c?.posterFor(item);
     return SizedBox(
       width: width,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => openItem(context, item),
-        onLongPress: !item.isPlayable && item.type != 'Series' && item.type != 'Season'
-            ? null
-            : () {
-                final box = context.findRenderObject() as RenderBox;
-                itemActions(context, ref, item, point: box.localToGlobal(box.size.center(Offset.zero)));
-              },
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: wide ? 16 / 9 : 2 / 3,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(11),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    NetImage(image, fallbackTitle: wide ? null : item.displayName),
-                    if (episode.isNotEmpty || specs.isNotEmpty)
-                      Positioned(
-                        left: 5,
-                        right: item.played || (item.unplayedCount ?? 0) > 0 ? 32 : 5,
-                        top: 6,
-                        child: Align(
-                          alignment: Alignment.topLeft,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: const Color(0xdc151925),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                                child: Text(
-                                  [
-                                    if (episode.isNotEmpty) episode,
-                                    if (specs.isNotEmpty && (wide || episode.isEmpty)) specs,
-                                  ].join('   '),
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
+      child: PressScale(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => openItem(context, item),
+          onLongPress: !item.isPlayable && item.type != 'Series' && item.type != 'Season'
+              ? null
+              : () {
+                  final box = context.findRenderObject() as RenderBox;
+                  itemActions(context, ref, item, point: box.localToGlobal(box.size.center(Offset.zero)));
+                },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AspectRatio(
+                aspectRatio: wide ? 16 / 9 : 2 / 3,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(11),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      NetImage(image, fallbackTitle: wide ? null : item.displayName),
+                      if (episode.isNotEmpty || specs.isNotEmpty)
+                        Positioned(
+                          left: 5,
+                          right: item.played || (item.unplayedCount ?? 0) > 0 ? 32 : 5,
+                          top: 6,
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: const Color(0xdc151925),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                  child: Text(
+                                    [
+                                      if (episode.isNotEmpty) episode,
+                                      if (specs.isNotEmpty && (wide || episode.isEmpty)) specs,
+                                    ].join('   '),
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    if (wide && item.isPlayable)
-                      Center(
-                        child: IconButton(
-                          tooltip: '播放',
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.black38,
-                            side: const BorderSide(color: Colors.white, width: 1.5),
-                            foregroundColor: Colors.white,
+                      if (wide && item.isPlayable)
+                        Center(
+                          child: IconButton(
+                            tooltip: '播放',
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.black38,
+                              side: const BorderSide(color: Colors.white, width: 1.5),
+                              foregroundColor: Colors.white,
+                            ),
+                            icon: const Icon(Icons.play_arrow_rounded, size: 27),
+                            onPressed: () => playItem(context, item),
                           ),
-                          icon: const Icon(Icons.play_arrow_rounded, size: 27),
-                          onPressed: () => playItem(context, item),
                         ),
-                      ),
-                    if (item.played || (item.unplayedCount ?? 0) > 0)
-                      Positioned(
-                        top: 6,
-                        right: 6,
-                        child: Container(
-                          constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
-                          alignment: Alignment.center,
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          decoration: BoxDecoration(
-                            color: StageAccent.of(context),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: item.played
-                              ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
-                              : Text(
-                                  '${item.unplayedCount}',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                        ),
-                      ),
-                    if (!wide && score != null && score > 0)
-                      Positioned(
-                        left: -19,
-                        bottom: 4,
-                        child: Transform.rotate(
-                          angle: .7854,
+                      if (item.played || (item.unplayedCount ?? 0) > 0)
+                        Positioned(
+                          top: 6,
+                          right: 6,
                           child: Container(
-                            color: StageAccent.of(context),
+                            constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
                             alignment: Alignment.center,
-                            width: 66,
-                            height: 17,
-                            child: Text(
-                              score.toStringAsFixed(1),
-                              textScaler: TextScaler.noScaling,
-                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            decoration: BoxDecoration(
+                              color: StageAccent.of(context),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: item.played
+                                ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
+                                : Text(
+                                    '${item.unplayedCount}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      if (!wide && score != null && score > 0)
+                        Positioned(
+                          left: -19,
+                          bottom: 4,
+                          child: Transform.rotate(
+                            angle: .7854,
+                            child: Container(
+                              color: StageAccent.of(context),
+                              alignment: Alignment.center,
+                              width: 66,
+                              height: 17,
+                              child: Text(
+                                score.toStringAsFixed(1),
+                                textScaler: TextScaler.noScaling,
+                                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    if (pct > 0 && pct < 1)
-                      Positioned(
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        child: LinearProgressIndicator(
-                          value: pct,
-                          color: StageAccent.of(context),
-                          backgroundColor: Colors.white38,
-                          minHeight: 3,
+                      if (pct > 0 && pct < 1)
+                        Positioned(
+                          bottom: 0,
+                          left: 0,
+                          right: 0,
+                          child: LinearProgressIndicator(
+                            value: pct,
+                            color: StageAccent.of(context),
+                            backgroundColor: Colors.white38,
+                            minHeight: 3,
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              item.displayName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 14, height: 1.35, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              item.caption,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, height: 1.3, color: Theme.of(context).colorScheme.onSurfaceVariant),
-            ),
-          ],
+              const SizedBox(height: 6),
+              Text(
+                item.displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14, height: 1.35, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                item.caption,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, height: 1.3, color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
         ),
       ),
     );
