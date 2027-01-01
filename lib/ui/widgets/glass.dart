@@ -112,8 +112,88 @@ class GlassNavBar extends StatelessWidget {
   }
 }
 
-/// 底栏挡住的高度，列表底部要留出来。
-double navInset(BuildContext context) => MediaQuery.viewPaddingOf(context).bottom + GlassNavBar.height + 24;
+/// 宽屏（平板、以后的桌面端）时导航改放左边，不占底部
+const wideNavBreakpoint = 760.0;
+
+bool useNavRail(BuildContext context) => MediaQuery.sizeOf(context).width >= wideNavBreakpoint;
+
+/// 底栏挡住的高度，列表底部要留出来。宽屏时导航在左边，只留一点边距。
+double navInset(BuildContext context) =>
+    MediaQuery.viewPaddingOf(context).bottom + (useNavRail(context) ? 24 : GlassNavBar.height + 24);
+
+/// 宽屏用的毛玻璃侧栏，样式和底栏一样
+class GlassNavRail extends StatelessWidget {
+  const GlassNavRail({super.key, required this.items, required this.index, required this.onTap});
+  final List<GlassNavItem> items;
+  final int index;
+  final ValueChanged<int> onTap;
+
+  static const width = 80.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SafeArea(
+      right: false,
+      minimum: const EdgeInsets.only(left: 10),
+      child: Center(
+        child: Glass(
+          radius: 30,
+          padding: const EdgeInsets.all(5),
+          child: SizedBox(
+            width: width - 10,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < items.length; i++)
+                  Semantics(
+                    button: true,
+                    selected: i == index,
+                    label: items[i].label,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => onTap(i),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOut,
+                        height: 64,
+                        width: double.infinity,
+                        margin: EdgeInsets.only(top: i == 0 ? 0 : 4),
+                        decoration: BoxDecoration(
+                          color: i == index ? scheme.onSurface.withValues(alpha: 0.09) : Colors.transparent,
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              i == index ? items[i].selectedIcon : items[i].icon,
+                              size: 25,
+                              color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              items[i].label,
+                              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.2),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: i == index ? FontWeight.w600 : FontWeight.w400,
+                                color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class StageBar extends StatelessWidget implements PreferredSizeWidget {
   const StageBar({super.key, this.overlay = false});

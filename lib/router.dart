@@ -90,19 +90,30 @@ class _Shell extends StatelessWidget {
     GlassNavItem(Icons.person_outline_rounded, Icons.person_rounded, '我的'),
   ];
 
+  void _go(int i) {
+    if (i != shell.currentIndex) HapticFeedback.selectionClick();
+    shell.goBranch(i, initialLocation: i == shell.currentIndex);
+  }
+
   @override
   Widget build(BuildContext context) {
+    // 平板和以后的桌面端：导航放在左边，页面往右让出位置
+    if (useNavRail(context)) {
+      return Scaffold(
+        body: Row(
+          children: [
+            GlassNavRail(items: _items, index: shell.currentIndex, onTap: _go),
+            Expanded(
+              child: MediaQuery.removePadding(context: context, removeLeft: true, child: shell),
+            ),
+          ],
+        ),
+      );
+    }
     return Scaffold(
       extendBody: true,
       body: shell,
-      bottomNavigationBar: GlassNavBar(
-        items: _items,
-        index: shell.currentIndex,
-        onTap: (i) {
-          if (i != shell.currentIndex) HapticFeedback.selectionClick();
-          shell.goBranch(i, initialLocation: i == shell.currentIndex);
-        },
-      ),
+      bottomNavigationBar: GlassNavBar(items: _items, index: shell.currentIndex, onTap: _go),
     );
   }
 }
