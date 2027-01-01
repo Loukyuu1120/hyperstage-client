@@ -142,6 +142,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   MediaSegment? _segment;
   bool _tracksApplied = false;
   String _secondary = 'no';
+  late bool _night = options.nightMode;
   DlnaRenderer? _casting;
   bool _castPaused = false;
   bool _upNextClosed = false;
@@ -592,6 +593,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     _subs.add(p.stream.buffering.listen((_) => mounted ? setState(() {}) : null));
     _subs.add(p.stream.rate.listen((_) => mounted ? setState(() {}) : null));
     _mpv('secondary-sid', 'no'); // 第二字幕只管当前这一集
+    if (_night) _mpv('af', nightFilter);
     _readInfo();
     _infoTimer = Timer.periodic(const Duration(seconds: 2), (_) => _readInfo());
     _bumpHide();
@@ -1140,6 +1142,17 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
               _mpv('volume-max', '200').then((_) => p.setVolume(v.toDouble()));
             }, keepOpen: true),
         ],
+      ),
+      PlayerMenuItem(
+        '夜间模式',
+        _night,
+        () {
+          setState(() => _night = !_night);
+          options.nightMode = _night;
+          _mpv('af', _night ? nightFilter : '');
+        },
+        detail: '压低爆炸声，让对白听得清',
+        keepOpen: true,
       ),
     ];
   }
@@ -2016,6 +2029,9 @@ class _Heatmap extends CustomPainter {
   bool shouldRepaint(_Heatmap old) => old.comments != comments || old.total != total;
 }
 
+
+/// 夜间模式的声音滤镜：动态压缩，响的压下去，轻的抬上来
+const nightFilter = 'lavfi=[dynaudnorm=f=250:g=21:p=0.85:m=12]';
 
 /// 缓冲时转圈下面显示网速和缓冲进度，像 SenPlayer 一样让人知道是不是网不好
 class _BufferingBadge extends StatefulWidget {

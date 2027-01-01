@@ -40,4 +40,12 @@ void main() {
     expect(PlaybackOptions(prefs, 'a').autoSkipServer, isTrue);
     expect(PlaybackOptions(prefs, 'b').autoSkipServer, isFalse);
   });
+
+  test('夜间模式按账号保存，默认关', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final a = PlaybackOptions(prefs, 'a')..nightMode = true;
+    expect(a.nightMode, isTrue);
+    expect(PlaybackOptions(prefs, 'b').nightMode, isFalse);
+  });
 }

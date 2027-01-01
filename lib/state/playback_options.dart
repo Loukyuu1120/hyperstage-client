@@ -50,6 +50,10 @@ class PlaybackOptions {
   bool get autoSkipServer => prefs.getBool(key('autoSkipServer')) ?? false;
   set autoSkipServer(bool v) => prefs.setBool(key('autoSkipServer'), v);
 
+  /// 夜间模式（动态压缩音量），所有片子通用
+  bool get nightMode => prefs.getBool(key('nightMode')) ?? false;
+  set nightMode(bool v) => prefs.setBool(key('nightMode'), v);
+
   /// 字幕大小（倍数）和往上抬多少像素，所有片子通用。
   double get subScale => prefs.getDouble(key('subScale')) ?? 1.0;
   set subScale(double v) => prefs.setDouble(key('subScale'), v);
