@@ -437,18 +437,20 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
       }),
     );
     _subs.add(p.stream.tracks.listen((_) => _applyTrackMemory()));
-    _subs.add(p.stream.duration.listen((d) {
-      if (_durationSeen || d <= Duration.zero || !mounted) return;
-      _durationSeen = true;
-      // 从中间开始放的，提示一下从哪里接着放，给个「从头播放」
-      final from = _position;
-      if (from > const Duration(seconds: 20) && _duration - from > const Duration(seconds: 30)) {
-        setState(() => _resumedFrom = from);
-        _resumeTimer = Timer(const Duration(seconds: 7), () {
-          if (mounted) setState(() => _resumedFrom = null);
-        });
-      }
-    }));
+    _subs.add(
+      p.stream.duration.listen((d) {
+        if (_durationSeen || d <= Duration.zero || !mounted) return;
+        _durationSeen = true;
+        // 从中间开始放的，提示一下从哪里接着放，给个「从头播放」
+        final from = _position;
+        if (from > const Duration(seconds: 20) && _duration - from > const Duration(seconds: 30)) {
+          setState(() => _resumedFrom = from);
+          _resumeTimer = Timer(const Duration(seconds: 7), () {
+            if (mounted) setState(() => _resumedFrom = null);
+          });
+        }
+      }),
+    );
     _subs.add(p.stream.buffering.listen((_) => mounted ? setState(() {}) : null));
     _subs.add(p.stream.rate.listen((_) => mounted ? setState(() {}) : null));
     _readInfo();
@@ -857,14 +859,10 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     _sheet('音轨', [
       PlayerMenuItem('自动选择', cur == 'auto', () => p.setAudioTrack(AudioTrack.auto())),
       for (var i = 0; i < list.length; i++)
-        PlayerMenuItem(
-          _trackLabel(list[i].title, list[i].language, list[i].codec, i),
-          list[i].id == cur,
-          () {
-            p.setAudioTrack(list[i]);
-            options.setTrack('audio', _trackKey(list[i].language, list[i].title));
-          },
-        ),
+        PlayerMenuItem(_trackLabel(list[i].title, list[i].language, list[i].codec, i), list[i].id == cur, () {
+          p.setAudioTrack(list[i]);
+          options.setTrack('audio', _trackKey(list[i].language, list[i].title));
+        }),
     ]);
   }
 
@@ -886,14 +884,10 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
         options.setTrack('subtitle', 'off');
       }),
       for (var i = 0; i < list.length; i++)
-        PlayerMenuItem(
-          _trackLabel(list[i].title, list[i].language, list[i].codec, i),
-          list[i].id == cur,
-          () {
-            p.setSubtitleTrack(list[i]);
-            options.setTrack('subtitle', _trackKey(list[i].language, list[i].title));
-          },
-        ),
+        PlayerMenuItem(_trackLabel(list[i].title, list[i].language, list[i].codec, i), list[i].id == cur, () {
+          p.setSubtitleTrack(list[i]);
+          options.setTrack('subtitle', _trackKey(list[i].language, list[i].title));
+        }),
     ]);
   }
 
@@ -1339,21 +1333,32 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                             overlayShape: SliderComponentShape.noOverlay,
                             thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
                           ),
-                          child: Slider(
-                            value: max <= 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
-                            max: max <= 0 ? 1 : max,
-                            secondaryTrackValue: max <= 0
-                                ? null
-                                : (p.state.buffer + widget.offset).inMilliseconds.clamp(0, max).toDouble(),
-                            onChangeStart: (_) => _hide?.cancel(),
-                            onChanged: max <= 0
-                                ? null
-                                : (v) => setState(() => _dragging = Duration(milliseconds: v.round())),
-                            onChangeEnd: (v) {
-                              _seek(Duration(milliseconds: v.round()));
-                              setState(() => _dragging = null);
-                              _bumpHide();
-                            },
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              if (max > 0 && widget.segments.isNotEmpty)
+                                Positioned.fill(
+                                  child: IgnorePointer(
+                                    child: CustomPaint(painter: _SegmentBands(widget.segments, dur)),
+                                  ),
+                                ),
+                              Slider(
+                                value: max <= 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
+                                max: max <= 0 ? 1 : max,
+                                secondaryTrackValue: max <= 0
+                                    ? null
+                                    : (p.state.buffer + widget.offset).inMilliseconds.clamp(0, max).toDouble(),
+                                onChangeStart: (_) => _hide?.cancel(),
+                                onChanged: max <= 0
+                                    ? null
+                                    : (v) => setState(() => _dragging = Duration(milliseconds: v.round())),
+                                onChangeEnd: (v) {
+                                  _seek(Duration(milliseconds: v.round()));
+                                  setState(() => _dragging = null);
+                                  _bumpHide();
+                                },
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -1415,24 +1420,30 @@ class _SkipButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-        color: Colors.white.withValues(alpha: 0.16),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
+    color: Colors.white.withValues(alpha: 0.16),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(22),
+      side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
+    ),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(22),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(width: 6),
+            const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
+          ],
         ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(22),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(label, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600)),
-              const SizedBox(width: 6),
-              const Icon(Icons.skip_next_rounded, color: Colors.white, size: 20),
-            ]),
-          ),
-        ),
-      );
+      ),
+    ),
+  );
 }
 
 class _ResumeChip extends StatelessWidget {
@@ -1442,20 +1453,57 @@ class _ResumeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
-        decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: Colors.white24),
+    padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+    decoration: BoxDecoration(
+      color: Colors.black.withValues(alpha: 0.55),
+      borderRadius: BorderRadius.circular(22),
+      border: Border.all(color: Colors.white24),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('已从 $from 接着放', style: const TextStyle(color: Colors.white, fontSize: 14)),
+        const SizedBox(width: 6),
+        TextButton(
+          onPressed: onRestart,
+          style: TextButton.styleFrom(foregroundColor: const Color(0xFFB9ABFF), visualDensity: VisualDensity.compact),
+          child: const Text('从头播放'),
         ),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Text('已从 $from 接着放', style: const TextStyle(color: Colors.white, fontSize: 14)),
-          const SizedBox(width: 6),
-          TextButton(
-            onPressed: onRestart,
-            style: TextButton.styleFrom(foregroundColor: const Color(0xFFB9ABFF), visualDensity: VisualDensity.compact),
-            child: const Text('从头播放'),
-          ),
-        ]),
+      ],
+    ),
+  );
+}
+
+/// 进度条上标出片头、片尾、回顾的位置（画在滑块轨道下面一点）。
+class _SegmentBands extends CustomPainter {
+  _SegmentBands(this.segments, this.total);
+  final List<MediaSegment> segments;
+  final Duration total;
+
+  static const _inset = 7.0; // 和滑块轨道两头留的一样
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final ms = total.inMilliseconds;
+    if (ms <= 0) return;
+    final w = size.width - _inset * 2;
+    final y = size.height / 2 + 5;
+    for (final s in segments) {
+      final color = switch (s.type) {
+        'Intro' => const Color(0xFF9D8BFF),
+        'Outro' => const Color(0xFFF0A33A),
+        _ => const Color(0xFF20B29A),
+      };
+      final a = _inset + w * (s.start.inMilliseconds / ms).clamp(0.0, 1.0);
+      final b = _inset + w * (s.end.inMilliseconds / ms).clamp(0.0, 1.0);
+      if (b - a < 1) continue;
+      canvas.drawRRect(
+        RRect.fromLTRBR(a, y, b, y + 3, const Radius.circular(2)),
+        Paint()..color = color.withValues(alpha: 0.85),
       );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SegmentBands old) => old.segments != segments || old.total != total;
 }

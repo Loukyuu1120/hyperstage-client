@@ -406,7 +406,7 @@ class AsyncBody<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     return value.when(
       data: builder,
-      loading: () => const Center(child: CircularProgressIndicator()),
+      loading: () => const LoadingSkeleton(),
       error: (e, _) => Center(child: SingleChildScrollView(child: ErrorPanel('$e', onRetry: onRetry))),
     );
   }
@@ -474,4 +474,68 @@ String formatTicks(int ticks) {
   final d = Duration(microseconds: ticks ~/ 10);
   final h = d.inHours, m = d.inMinutes % 60;
   return h > 0 ? '$h 小时 $m 分钟' : '$m 分钟';
+}
+
+/// 加载中的骨架：几排灰块慢慢闪，比转圈更像页面马上要出来。地方太小时还是转圈。
+class LoadingSkeleton extends StatefulWidget {
+  const LoadingSkeleton({super.key});
+  @override
+  State<LoadingSkeleton> createState() => _LoadingSkeletonState();
+}
+
+class _LoadingSkeletonState extends State<LoadingSkeleton> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))
+    ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context).colorScheme.surfaceContainerHigh;
+    Widget block(double w, double h, {double r = 12}) => Container(
+          width: w,
+          height: h,
+          decoration: BoxDecoration(color: base, borderRadius: BorderRadius.circular(r)),
+        );
+    return LayoutBuilder(builder: (context, box) {
+      if (box.maxHeight < 320 || box.maxWidth < 240) return const Center(child: CircularProgressIndicator());
+      return FadeTransition(
+        opacity: Tween(begin: 0.45, end: 1.0).animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
+        child: ClipRect(
+          child: SingleChildScrollView(
+            physics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top + 12, 16, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                block(box.maxWidth - 32, (box.maxWidth - 32) * 9 / 16, r: 18),
+                for (var row = 0; row < 3; row++) ...[
+                  const SizedBox(height: 22),
+                  block(120, 18, r: 6),
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    for (var i = 0; i < 3; i++) ...[
+                      if (i > 0) const SizedBox(width: 12),
+                      Expanded(
+                        child: AspectRatio(
+                          aspectRatio: 2 / 3,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(color: base, borderRadius: BorderRadius.circular(12)),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ]),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    });
+  }
 }
