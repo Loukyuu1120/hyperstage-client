@@ -136,8 +136,27 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   Offset? _tapAt;
   MediaSegment? _segment;
   bool _tracksApplied = false;
+  String _secondary = 'no';
   bool _upNextClosed = false;
   late double _subScale = options.subScale;
+  late CommentStyle _danmu = (
+    opacity: options.danmuOpacity,
+    scale: options.danmuScale,
+    speed: options.danmuSpeed,
+    area: options.danmuArea,
+  );
+  late List<String> _block = options.danmuBlock;
+  (List<Comment>, List<String>, List<Comment>)? _filtered;
+
+  /// 去掉屏蔽词后的弹幕，弹幕列表或屏蔽词变了才重新算
+  List<Comment> get _shownComments {
+    final f = _filtered;
+    if (f != null && identical(f.$1, _comments) && identical(f.$2, _block)) return f.$3;
+    final out = filterComments(_comments, _block);
+    _filtered = (_comments, _block, out);
+    return out;
+  }
+
   late double _subLift = options.subLift;
   double _subDelay = 0;
   double _audioDelay = 0;
@@ -290,8 +309,114 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
           _showComments,
           () => setState(() => _showComments = !_showComments),
         ),
+      PlayerMenuItem.branch('弹幕样式', Icons.tune_rounded, _danmuStyle),
+      PlayerMenuItem(
+        _block.isEmpty ? '屏蔽词' : '屏蔽词 · ${_block.length} 个',
+        false,
+        _editBlock,
+        detail: _block.isEmpty ? null : '已隐藏 ${_comments.length - _shownComments.length} 条',
+      ),
       PlayerMenuItem('导入弹幕文件 · XML', false, () => _import(true)),
     ]);
+  }
+
+  /// 弹幕透明度、字号、速度和显示区域，每个账号记一份
+  List<PlayerMenuItem> _danmuStyle() {
+    void set(CommentStyle v) {
+      setState(() => _danmu = v);
+      options
+        ..danmuOpacity = v.opacity
+        ..danmuScale = v.scale
+        ..danmuSpeed = v.speed
+        ..danmuArea = v.area;
+    }
+
+    final d = _danmu;
+    String pct(double v) => '${(v * 100).round()}%';
+    return [
+      PlayerMenuItem.branch(
+        '透明度 · ${pct(d.opacity)}',
+        Icons.opacity_rounded,
+        () => [
+          for (final v in const [1.0, .75, .5, .3])
+            PlayerMenuItem(
+              pct(v),
+              (d.opacity - v).abs() < .01,
+              () => set((opacity: v, scale: d.scale, speed: d.speed, area: d.area)),
+              keepOpen: true,
+            ),
+        ],
+      ),
+      PlayerMenuItem.branch(
+        '字号 · ${pct(d.scale)}',
+        Icons.format_size_rounded,
+        () => [
+          for (final (label, v) in const [('小', .8), ('标准', 1.0), ('大', 1.25), ('特大', 1.5)])
+            PlayerMenuItem(
+              label,
+              (d.scale - v).abs() < .01,
+              () => set((opacity: d.opacity, scale: v, speed: d.speed, area: d.area)),
+              keepOpen: true,
+            ),
+        ],
+      ),
+      PlayerMenuItem.branch(
+        '速度',
+        Icons.speed_rounded,
+        () => [
+          for (final (label, v) in const [('慢', .75), ('标准', 1.0), ('快', 1.3), ('很快', 1.6)])
+            PlayerMenuItem(
+              label,
+              (d.speed - v).abs() < .01,
+              () => set((opacity: d.opacity, scale: d.scale, speed: v, area: d.area)),
+              keepOpen: true,
+            ),
+        ],
+      ),
+      PlayerMenuItem.branch(
+        '显示区域',
+        Icons.crop_rounded,
+        () => [
+          for (final (label, v) in const [('顶部 1/4', .25), ('半屏', .5), ('3/4 屏', .75), ('全屏', .95)])
+            PlayerMenuItem(
+              label,
+              (d.area - v).abs() < .01,
+              () => set((opacity: d.opacity, scale: d.scale, speed: d.speed, area: v)),
+              keepOpen: true,
+            ),
+        ],
+      ),
+    ];
+  }
+
+  Future<void> _editBlock() async {
+    final text = TextEditingController(text: _block.join('\n'));
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('屏蔽词'),
+        content: TextField(
+          controller: text,
+          autofocus: true,
+          minLines: 3,
+          maxLines: 8,
+          decoration: const InputDecoration(hintText: '一行一个，含这些词的弹幕不显示'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context, text.text), child: const Text('保存')),
+        ],
+      ),
+    );
+    text.dispose();
+    if (saved == null || !mounted) return;
+    final words = <String>{
+      for (final w in saved.split(RegExp(r'[\n,，]')))
+        if (w.trim().isNotEmpty) w.trim(),
+    }.toList();
+    setState(() => _block = words);
+    options.danmuBlock = words;
+    _message(words.isEmpty ? '已清空屏蔽词' : '已屏蔽 ${_comments.length - _shownComments.length} 条弹幕');
   }
 
   void _message(String text) {
@@ -459,6 +584,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     );
     _subs.add(p.stream.buffering.listen((_) => mounted ? setState(() {}) : null));
     _subs.add(p.stream.rate.listen((_) => mounted ? setState(() {}) : null));
+    _mpv('secondary-sid', 'no'); // 第二字幕只管当前这一集
     _readInfo();
     _infoTimer = Timer.periodic(const Duration(seconds: 2), (_) => _readInfo());
     _bumpHide();
@@ -506,7 +632,8 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     final left = total - pos;
     if (left <= Duration.zero) return false;
     final outro = widget.segments.any(
-        (x) => x.type == 'Outro' && x.end >= total - const Duration(seconds: 3) && pos >= x.start);
+      (x) => x.type == 'Outro' && x.end >= total - const Duration(seconds: 3) && pos >= x.start,
+    );
     return left <= const Duration(seconds: 20) || outro;
   }
 
@@ -827,6 +954,17 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     ]);
   }
 
+  /// 第二字幕用 mpv 的 secondary-sid，只能选片子里自带的字幕轨，显示在主字幕下面
+  void _setSecondary(String id) {
+    setState(() => _secondary = id);
+    _mpv('secondary-sid', id);
+  }
+
+  String _secondaryLabel(List<SubtitleTrack> list) {
+    final i = list.indexWhere((t) => t.id == _secondary);
+    return i < 0 ? '开' : _trackLabel(list[i].title, list[i].language, list[i].codec, i);
+  }
+
   Future<void> _mpv(String key, String value) async {
     final native = p.platform;
     if (native is NativePlayer) await native.setProperty(key, value).catchError((_) {});
@@ -857,31 +995,63 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     }
 
     return [
-      PlayerMenuItem.branch('字幕大小 · ${(_subScale * 100).round()}%', Icons.format_size_rounded, () => [
-            for (final v in const [0.8, 1.0, 1.2, 1.4, 1.7])
-              PlayerMenuItem('${(v * 100).round()}%', (_subScale - v).abs() < .01, () => scale(v), keepOpen: true),
-          ]),
-      PlayerMenuItem.branch('字幕位置', Icons.vertical_align_center_rounded, () => [
-            for (final (label, v) in const [('贴底', -40.0), ('默认', 0.0), ('高一点', 40.0), ('更高', 90.0)])
-              PlayerMenuItem(label, (_subLift - v).abs() < .5, () => lift(v), keepOpen: true),
-          ]),
-      PlayerMenuItem.branch('字幕同步 · ${_secs(_subDelay)}', Icons.subtitles_outlined, () => [
-            PlayerMenuItem('提前 0.5 秒', false, () => subDelay(_subDelay - .5), keepOpen: true, detail: _secs(_subDelay)),
-            PlayerMenuItem('推后 0.5 秒', false, () => subDelay(_subDelay + .5), keepOpen: true, detail: _secs(_subDelay)),
-            PlayerMenuItem('还原', _subDelay == 0, () => subDelay(0), keepOpen: true),
-          ]),
-      PlayerMenuItem.branch('声音同步 · ${_secs(_audioDelay)}', Icons.graphic_eq_rounded, () => [
-            PlayerMenuItem('提前 0.1 秒', false, () => audioDelay(_audioDelay - .1), keepOpen: true, detail: _secs(_audioDelay)),
-            PlayerMenuItem('推后 0.1 秒', false, () => audioDelay(_audioDelay + .1), keepOpen: true, detail: _secs(_audioDelay)),
-            PlayerMenuItem('还原', _audioDelay == 0, () => audioDelay(0), keepOpen: true),
-          ]),
-      PlayerMenuItem.branch('音量增强 · $_gain%', Icons.volume_up_rounded, () => [
-            for (final v in const [100, 150, 200])
-              PlayerMenuItem('$v%', _gain == v, () {
-                setState(() => _gain = v);
-                _mpv('volume-max', '200').then((_) => p.setVolume(v.toDouble()));
-              }, keepOpen: true),
-          ]),
+      PlayerMenuItem.branch(
+        '字幕大小 · ${(_subScale * 100).round()}%',
+        Icons.format_size_rounded,
+        () => [
+          for (final v in const [0.8, 1.0, 1.2, 1.4, 1.7])
+            PlayerMenuItem('${(v * 100).round()}%', (_subScale - v).abs() < .01, () => scale(v), keepOpen: true),
+        ],
+      ),
+      PlayerMenuItem.branch(
+        '字幕位置',
+        Icons.vertical_align_center_rounded,
+        () => [
+          for (final (label, v) in const [('贴底', -40.0), ('默认', 0.0), ('高一点', 40.0), ('更高', 90.0)])
+            PlayerMenuItem(label, (_subLift - v).abs() < .5, () => lift(v), keepOpen: true),
+        ],
+      ),
+      PlayerMenuItem.branch(
+        '字幕同步 · ${_secs(_subDelay)}',
+        Icons.subtitles_outlined,
+        () => [
+          PlayerMenuItem('提前 0.5 秒', false, () => subDelay(_subDelay - .5), keepOpen: true, detail: _secs(_subDelay)),
+          PlayerMenuItem('推后 0.5 秒', false, () => subDelay(_subDelay + .5), keepOpen: true, detail: _secs(_subDelay)),
+          PlayerMenuItem('还原', _subDelay == 0, () => subDelay(0), keepOpen: true),
+        ],
+      ),
+      PlayerMenuItem.branch(
+        '声音同步 · ${_secs(_audioDelay)}',
+        Icons.graphic_eq_rounded,
+        () => [
+          PlayerMenuItem(
+            '提前 0.1 秒',
+            false,
+            () => audioDelay(_audioDelay - .1),
+            keepOpen: true,
+            detail: _secs(_audioDelay),
+          ),
+          PlayerMenuItem(
+            '推后 0.1 秒',
+            false,
+            () => audioDelay(_audioDelay + .1),
+            keepOpen: true,
+            detail: _secs(_audioDelay),
+          ),
+          PlayerMenuItem('还原', _audioDelay == 0, () => audioDelay(0), keepOpen: true),
+        ],
+      ),
+      PlayerMenuItem.branch(
+        '音量增强 · $_gain%',
+        Icons.volume_up_rounded,
+        () => [
+          for (final v in const [100, 150, 200])
+            PlayerMenuItem('$v%', _gain == v, () {
+              setState(() => _gain = v);
+              _mpv('volume-max', '200').then((_) => p.setVolume(v.toDouble()));
+            }, keepOpen: true),
+        ],
+      ),
     ];
   }
 
@@ -965,6 +1135,21 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
         p.setSubtitleTrack(SubtitleTrack.no());
         options.setTrack('subtitle', 'off');
       }),
+      if (list.length > 1)
+        PlayerMenuItem.branch(
+          _secondary == 'no' ? '第二字幕 · 关' : '第二字幕 · ${_secondaryLabel(list)}',
+          Icons.subtitles_outlined,
+          () => [
+            PlayerMenuItem('关闭第二字幕', _secondary == 'no', () => _setSecondary('no')),
+            for (var i = 0; i < list.length; i++)
+              if (list[i].id != cur)
+                PlayerMenuItem(
+                  _trackLabel(list[i].title, list[i].language, list[i].codec, i),
+                  list[i].id == _secondary,
+                  () => _setSecondary(list[i].id),
+                ),
+          ],
+        ),
       for (var i = 0; i < list.length; i++)
         PlayerMenuItem(_trackLabel(list[i].title, list[i].language, list[i].codec, i), list[i].id == cur, () {
           p.setSubtitleTrack(list[i]);
@@ -1093,7 +1278,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
               ),
             ),
           ),
-        if (!compact && _showComments) CommentLayer(p, _comments, offset: widget.offset),
+        if (!compact && _showComments) CommentLayer(p, _shownComments, offset: widget.offset, style: _danmu),
         IgnorePointer(
           child: AnimatedPadding(
             duration: const Duration(milliseconds: 180),
@@ -1440,12 +1625,12 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                             alignment: Alignment.center,
                             children: [
                               if (max > 0 && _showComments && _comments.length > 30)
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: CustomPaint(painter: _Heatmap(_comments, dur, widget.offset)),
+                                Positioned.fill(
+                                  child: IgnorePointer(
+                                    child: CustomPaint(painter: _Heatmap(_comments, dur, widget.offset)),
+                                  ),
                                 ),
-                              ),
-                            if (max > 0 && widget.segments.isNotEmpty)
+                              if (max > 0 && widget.segments.isNotEmpty)
                                 Positioned.fill(
                                   child: IgnorePointer(
                                     child: CustomPaint(painter: _SegmentBands(widget.segments, dur)),
@@ -1626,56 +1811,66 @@ class _UpNextCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(16),
+    child: Container(
+      width: 300,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xE61A1A20),
         borderRadius: BorderRadius.circular(16),
-        child: Container(
-          width: 300,
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: const Color(0xE61A1A20),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white12),
-          ),
-          child: Row(children: [
-            SizedBox(
-              width: 104,
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: ClipRRect(borderRadius: BorderRadius.circular(10), child: episode.image),
-              ),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 104,
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: ClipRRect(borderRadius: BorderRadius.circular(10), child: episode.image),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 Text('下一集 · $seconds 秒', style: const TextStyle(color: Colors.white60, fontSize: 12)),
                 const SizedBox(height: 2),
-                Text(episode.label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+                Text(
+                  episode.label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+                ),
                 const SizedBox(height: 6),
-                Row(children: [
-                  FilledButton(
-                    onPressed: onPlay,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: Colors.black,
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                Row(
+                  children: [
+                    FilledButton(
+                      onPressed: onPlay,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.black,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      child: const Text('立即播放'),
                     ),
-                    child: const Text('立即播放'),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    onPressed: onClose,
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close, color: Colors.white60, size: 18),
-                  ),
-                ]),
-              ]),
+                    const Spacer(),
+                    IconButton(
+                      onPressed: onClose,
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.close, color: Colors.white60, size: 18),
+                    ),
+                  ],
+                ),
+              ],
             ),
-          ]),
-        ),
-      );
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// 弹幕热度：进度条上方一条起伏的曲线，弹幕越密的地方越高。

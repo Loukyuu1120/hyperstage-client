@@ -52,6 +52,18 @@ class PlaybackOptions {
   double get subLift => prefs.getDouble(key('subLift')) ?? 0;
   set subLift(double v) => prefs.setDouble(key('subLift'), v);
 
+  /// 弹幕样式，每个账号一份
+  double get danmuOpacity => prefs.getDouble(key('danmu.opacity')) ?? 1.0;
+  set danmuOpacity(double v) => prefs.setDouble(key('danmu.opacity'), v);
+  double get danmuScale => prefs.getDouble(key('danmu.scale')) ?? 1.0;
+  set danmuScale(double v) => prefs.setDouble(key('danmu.scale'), v);
+  double get danmuSpeed => prefs.getDouble(key('danmu.speed')) ?? 1.0;
+  set danmuSpeed(double v) => prefs.setDouble(key('danmu.speed'), v);
+  double get danmuArea => prefs.getDouble(key('danmu.area')) ?? .5;
+  set danmuArea(double v) => prefs.setDouble(key('danmu.area'), v);
+  List<String> get danmuBlock => prefs.getStringList(key('danmu.block')) ?? const [];
+  set danmuBlock(List<String> v) => prefs.setStringList(key('danmu.block'), v);
+
   /// 上次在这部剧（scope）里手动选的版本名字（比如「4K」「1080p」）。
   String? get version => prefs.getString(key('$scope.version'));
   set version(String? v) => v == null ? prefs.remove(key('$scope.version')) : prefs.setString(key('$scope.version'), v);
