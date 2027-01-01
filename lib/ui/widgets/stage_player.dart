@@ -1372,6 +1372,19 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
   }
 
+  /// 一组播放器按钮放在一块深色毛玻璃胶囊里，像 SenPlayer 的按钮组
+  Widget _pill(List<Widget> children) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+    child: Glass(
+      tone: GlassTone.dark,
+      radius: 24,
+      blur: 18,
+      shadow: false,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Row(mainAxisSize: MainAxisSize.min, children: children),
+    ),
+  );
+
   Widget _icon(IconData icon, VoidCallback? onTap, {String? tip, double size = 26}) => IconButton(
     tooltip: tip,
     onPressed: onTap == null
@@ -1380,8 +1393,8 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
             _bumpHide();
             onTap();
           },
-    constraints: const BoxConstraints(minWidth: 42, minHeight: 44),
-    padding: const EdgeInsets.all(5),
+    constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
+    padding: const EdgeInsets.all(4),
     icon: Icon(icon, size: size),
     color: Colors.white,
     disabledColor: Colors.white24,
@@ -1681,12 +1694,15 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                 ),
               Row(
                 children: [
-                  _icon(Icons.close, widget.onClose, tip: '关闭'),
-                  if (Platform.isIOS && available >= 370)
-                    const SizedBox.square(dimension: 44, child: UiKitView(viewType: 'hyperstage/route')),
-                  if (widget.castUrl != null) _icon(_casting == null ? Icons.cast : Icons.cast_connected, _cast, tip: '投屏'),
-                  _icon(Icons.aspect_ratio, _aspect, tip: '画面'),
-                  _icon(Icons.screen_rotation, _rotate, tip: '转屏'),
+                  _pill([
+                    _icon(Icons.close, widget.onClose, tip: '关闭'),
+                    if (Platform.isIOS && available >= 370)
+                      const SizedBox.square(dimension: 44, child: UiKitView(viewType: 'hyperstage/route')),
+                    if (widget.castUrl != null)
+                      _icon(_casting == null ? Icons.cast : Icons.cast_connected, _cast, tip: '投屏'),
+                    _icon(Icons.aspect_ratio, _aspect, tip: '画面'),
+                    _icon(Icons.screen_rotation, _rotate, tip: '转屏'),
+                  ]),
                   if (statusRow)
                     const Spacer()
                   else
@@ -1699,38 +1715,40 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                         style: const TextStyle(color: Colors.white, fontSize: 14),
                       ),
                     ),
-                  if (wide) ...[
-                    _icon(Icons.photo_camera_outlined, _capture, tip: '保存原画截图', size: 23),
-                    _icon(
-                      until == null ? Icons.timer_outlined : Icons.timer,
-                      _sleep,
-                      tip: until == null ? '定时暂停' : '${_clock(until)} 暂停',
-                      size: 23,
+                  _pill([
+                    if (wide) ...[
+                      _icon(Icons.photo_camera_outlined, _capture, tip: '保存原画截图', size: 23),
+                      _icon(
+                        until == null ? Icons.timer_outlined : Icons.timer,
+                        _sleep,
+                        tip: until == null ? '定时暂停' : '${_clock(until)} 暂停',
+                        size: 23,
+                      ),
+                    ],
+                    if (PlaybackMode.of(context) != null) ...[
+                      _icon(Icons.close_fullscreen, () {
+                        ScaffoldMessenger.of(context).clearSnackBars();
+                        PlaybackHost.of(context)!.minimize();
+                      }, tip: '应用内小窗'),
+                      if (Platform.isAndroid || Platform.isIOS)
+                        _icon(Icons.picture_in_picture_alt, () async {
+                          final portrait = (p.state.height ?? 0) > (p.state.width ?? 0);
+                          final ok = await PlaybackHost.of(context)!.enterSystem(portrait);
+                          if (!ok && mounted) {
+                            _message(
+                              Platform.isIOS ? '画中画未启动，请等画面播放后重试。自动小窗可在「设置 → 通用 → 画中画」开启' : '系统画中画不可用，请检查手机的画中画权限',
+                            );
+                          }
+                        }, tip: '系统画中画'),
+                    ],
+                    TextButton(
+                      onPressed: _speed,
+                      child: Text(
+                        '${p.state.rate}×',
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      ),
                     ),
-                  ],
-                  if (PlaybackMode.of(context) != null) ...[
-                    _icon(Icons.close_fullscreen, () {
-                      ScaffoldMessenger.of(context).clearSnackBars();
-                      PlaybackHost.of(context)!.minimize();
-                    }, tip: '应用内小窗'),
-                    if (Platform.isAndroid || Platform.isIOS)
-                      _icon(Icons.picture_in_picture_alt, () async {
-                        final portrait = (p.state.height ?? 0) > (p.state.width ?? 0);
-                        final ok = await PlaybackHost.of(context)!.enterSystem(portrait);
-                        if (!ok && mounted) {
-                          _message(
-                            Platform.isIOS ? '画中画未启动，请等画面播放后重试。自动小窗可在「设置 → 通用 → 画中画」开启' : '系统画中画不可用，请检查手机的画中画权限',
-                          );
-                        }
-                      }, tip: '系统画中画'),
-                  ],
-                  TextButton(
-                    onPressed: _speed,
-                    child: Text(
-                      '${p.state.rate}×',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                    ),
-                  ),
+                  ]),
                 ],
               ),
               const Spacer(),
@@ -1750,10 +1768,12 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                     const Spacer(),
                   ],
 
-                  _icon(Icons.graphic_eq, _audio, tip: '音轨'),
-                  _icon(Icons.subtitles_outlined, _subtitle, tip: '字幕'),
-                  _icon(_showComments ? Icons.chat_bubble : Icons.chat_bubble_outline, _commentsMenu, tip: '弹幕'),
-                  _icon(Icons.more_horiz, _more, tip: '更多'),
+                  _pill([
+                    _icon(Icons.graphic_eq, _audio, tip: '音轨'),
+                    _icon(Icons.subtitles_outlined, _subtitle, tip: '字幕'),
+                    _icon(_showComments ? Icons.chat_bubble : Icons.chat_bubble_outline, _commentsMenu, tip: '弹幕'),
+                    _icon(Icons.more_horiz, _more, tip: '更多'),
+                  ]),
                 ],
               ),
               // 进度条
