@@ -116,6 +116,7 @@ class MePage extends ConsumerWidget {
                       },
                     ),
                   ),
+                  const _AccentPicker(),
                   const Divider(height: 1, indent: 16, endIndent: 16),
                   SwitchListTile(
                     title: const Text('在线片源优先直连'),
@@ -237,6 +238,66 @@ class _Shortcut extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _AccentPicker extends ConsumerWidget {
+  const _AccentPicker();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final current = ref.watch(accentProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.palette_outlined, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 16),
+              const Text('主题色', style: TextStyle(fontSize: 16)),
+              const Spacer(),
+              Text(current.name, style: TextStyle(color: scheme.onSurfaceVariant)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              for (final a in Accent.presets)
+                Semantics(
+                  button: true,
+                  selected: a.id == current.id,
+                  label: a.name,
+                  child: GestureDetector(
+                    onTap: () => ref.read(accentProvider.notifier).select(a),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      width: 34,
+                      height: 34,
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: a.id == current.id ? scheme.onSurface : Colors.transparent, width: 2),
+                      ),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(shape: BoxShape.circle, color: dark ? a.dark : a.light),
+                        child: a.id == current.id
+                            ? Icon(Icons.check_rounded, size: 16, color: dark ? Colors.black : Colors.white)
+                            : null,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }

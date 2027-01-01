@@ -97,6 +97,21 @@ class _NetImageState extends ConsumerState<NetImage> {
 
 const accentRed = Color(0xFFFF3949);
 
+/// 当前主题色里较浓的那一档，用在角标、进度条这类白字或细条上
+class StageAccent extends ThemeExtension<StageAccent> {
+  const StageAccent(this.strong);
+  final Color strong;
+
+  static Color of(BuildContext context) => Theme.of(context).extension<StageAccent>()?.strong ?? accentRed;
+
+  @override
+  StageAccent copyWith({Color? strong}) => StageAccent(strong ?? this.strong);
+
+  @override
+  StageAccent lerp(StageAccent? other, double t) =>
+      other == null ? this : StageAccent(Color.lerp(strong, other.strong, t)!);
+}
+
 class SectionTitle extends StatelessWidget {
   const SectionTitle(this.title, {super.key, this.onMore, this.trailing});
   final String title;
@@ -250,7 +265,10 @@ class PosterCard extends ConsumerWidget {
                           constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
                           alignment: Alignment.center,
                           padding: const EdgeInsets.symmetric(horizontal: 4),
-                          decoration: BoxDecoration(color: accentRed, borderRadius: BorderRadius.circular(14)),
+                          decoration: BoxDecoration(
+                            color: StageAccent.of(context),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                           child: item.played
                               ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
                               : Text(
@@ -270,7 +288,7 @@ class PosterCard extends ConsumerWidget {
                         child: Transform.rotate(
                           angle: .7854,
                           child: Container(
-                            color: accentRed,
+                            color: StageAccent.of(context),
                             alignment: Alignment.center,
                             width: 66,
                             height: 17,
@@ -289,7 +307,7 @@ class PosterCard extends ConsumerWidget {
                         right: 0,
                         child: LinearProgressIndicator(
                           value: pct,
-                          color: accentRed,
+                          color: StageAccent.of(context),
                           backgroundColor: Colors.white38,
                           minHeight: 3,
                         ),
@@ -407,7 +425,9 @@ class AsyncBody<T> extends StatelessWidget {
     return value.when(
       data: builder,
       loading: () => const LoadingSkeleton(),
-      error: (e, _) => Center(child: SingleChildScrollView(child: ErrorPanel('$e', onRetry: onRetry))),
+      error: (e, _) => Center(
+        child: SingleChildScrollView(child: ErrorPanel('$e', onRetry: onRetry)),
+      ),
     );
   }
 }
@@ -424,8 +444,16 @@ class ErrorPanel extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final offline = RegExp('连不上|超时|网络|timeout|connection', caseSensitive: false).hasMatch(message);
     final auth = message.contains('登录');
-    final icon = offline ? Icons.wifi_off_rounded : auth ? Icons.lock_clock_rounded : Icons.cloud_off_rounded;
-    final title = offline ? '连不上服务器' : auth ? '需要重新登录' : '没加载出来';
+    final icon = offline
+        ? Icons.wifi_off_rounded
+        : auth
+        ? Icons.lock_clock_rounded
+        : Icons.cloud_off_rounded;
+    final title = offline
+        ? '连不上服务器'
+        : auth
+        ? '需要重新登录'
+        : '没加载出来';
     return Container(
       margin: const EdgeInsets.all(16),
       constraints: const BoxConstraints(maxWidth: 420),
@@ -446,14 +474,26 @@ class ErrorPanel extends StatelessWidget {
           const SizedBox(height: 14),
           Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
-          Text(message, textAlign: TextAlign.center, style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5)),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
+          ),
           if (hint != null) ...[
             const SizedBox(height: 8),
-            Text(hint!, textAlign: TextAlign.center, style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5, height: 1.5)),
+            Text(
+              hint!,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5, height: 1.5),
+            ),
           ],
           if (onRetry != null) ...[
             const SizedBox(height: 18),
-            FilledButton.tonalIcon(onPressed: onRetry, icon: const Icon(Icons.refresh_rounded, size: 18), label: const Text('重试')),
+            FilledButton.tonalIcon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('重试'),
+            ),
           ],
         ],
       ),
@@ -497,45 +537,49 @@ class _LoadingSkeletonState extends State<LoadingSkeleton> with SingleTickerProv
   Widget build(BuildContext context) {
     final base = Theme.of(context).colorScheme.surfaceContainerHigh;
     Widget block(double w, double h, {double r = 12}) => Container(
-          width: w,
-          height: h,
-          decoration: BoxDecoration(color: base, borderRadius: BorderRadius.circular(r)),
-        );
-    return LayoutBuilder(builder: (context, box) {
-      if (box.maxHeight < 320 || box.maxWidth < 240) return const Center(child: CircularProgressIndicator());
-      return FadeTransition(
-        opacity: Tween(begin: 0.45, end: 1.0).animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
-        child: ClipRect(
-          child: SingleChildScrollView(
-            physics: const NeverScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top + 12, 16, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                block(box.maxWidth - 32, (box.maxWidth - 32) * 9 / 16, r: 18),
-                for (var row = 0; row < 3; row++) ...[
-                  const SizedBox(height: 22),
-                  block(120, 18, r: 6),
-                  const SizedBox(height: 12),
-                  Row(children: [
-                    for (var i = 0; i < 3; i++) ...[
-                      if (i > 0) const SizedBox(width: 12),
-                      Expanded(
-                        child: AspectRatio(
-                          aspectRatio: 2 / 3,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(color: base, borderRadius: BorderRadius.circular(12)),
+      width: w,
+      height: h,
+      decoration: BoxDecoration(color: base, borderRadius: BorderRadius.circular(r)),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxHeight < 320 || box.maxWidth < 240) return const Center(child: CircularProgressIndicator());
+        return FadeTransition(
+          opacity: Tween(begin: 0.45, end: 1.0).animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
+          child: ClipRect(
+            child: SingleChildScrollView(
+              physics: const NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top + 12, 16, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  block(box.maxWidth - 32, (box.maxWidth - 32) * 9 / 16, r: 18),
+                  for (var row = 0; row < 3; row++) ...[
+                    const SizedBox(height: 22),
+                    block(120, 18, r: 6),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        for (var i = 0; i < 3; i++) ...[
+                          if (i > 0) const SizedBox(width: 12),
+                          Expanded(
+                            child: AspectRatio(
+                              aspectRatio: 2 / 3,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(color: base, borderRadius: BorderRadius.circular(12)),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    ],
-                  ]),
+                        ],
+                      ],
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 }

@@ -312,7 +312,7 @@ class _SpotlightState extends ConsumerState<_Spotlight> {
                                       child: LinearProgressIndicator(
                                         value: it.progress,
                                         minHeight: 3,
-                                        color: accentRed,
+                                        color: StageAccent.of(context),
                                         backgroundColor: Colors.white24,
                                       ),
                                     ),

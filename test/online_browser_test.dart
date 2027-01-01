@@ -284,6 +284,9 @@ void main() {
   });
 
   testWidgets('切换我的页面里的直连开关后，已打开的在线页立即重载', (tester) async {
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final session = ServerSession(
