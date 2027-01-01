@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:media_kit/media_kit.dart';
 
 import 'dart:convert';
@@ -255,6 +257,75 @@ void main() {
     expect(stream.diagnostics, isNot(contains('http')));
   });
 
+  for (final reject in [false, true]) {
+    test('大原盘预读：${reject ? "并发被拒时单路补齐" : "后段先到仍按顺序输出"}', () async {
+      const length = 18 * 1024 * 1024;
+      const base = 620 * sector;
+      final data = Uint8List(base + length)..setAll(0, fixture());
+      final b = ByteData.sublistView(data);
+      for (final pos in [56, 176]) {
+        b.setUint32(404 * sector + pos, length, Endian.little);
+      }
+      b.setUint32(404 * sector + 172, 16, Endian.little);
+      for (int i = base + 1920; i < data.length; i++) {
+        data[i] = (i * 31 + i ~/ 8192) % 251;
+      }
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final overlap = Completer<void>();
+      var requests = 0;
+      server.listen((req) async {
+        final range = req.headers.value('range')!.substring(6).split('-').map(int.parse).toList();
+        final a = range.first, end = range.last + 1;
+        final index = end - a > IsoStream.blockSize ? ++requests : 0;
+        final res = req.response;
+        if (index == 2 && reject) {
+          res.statusCode = 416;
+          await res.close();
+          overlap.complete();
+          return;
+        }
+        res.statusCode = 206;
+        res.headers.set('Content-Range', 'bytes $a-${end - 1}/${data.length}');
+        if (index == 1) {
+          res.add(Uint8List.sublistView(data, a, a + 1024 * 1024));
+          await res.flush();
+          await overlap.future.timeout(const Duration(seconds: 5));
+          res.add(Uint8List.sublistView(data, a + 1024 * 1024, end));
+        } else {
+          res.add(Uint8List.sublistView(data, a, end));
+        }
+        await res.close();
+        if (index == 2) overlap.complete();
+      });
+      final stream = IsoStream(Uri.parse('http://127.0.0.1:${server.port}/film'));
+      addTearDown(stream.close);
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final uri = await stream.open();
+      final response = await (await client.getUrl(uri)).close();
+      var at = base;
+      await for (final bytes in response) {
+        for (final byte in bytes) {
+          if (byte != data[at++]) fail('错位 $at');
+        }
+      }
+      expect(at, data.length);
+      expect(overlap.isCompleted, isTrue);
+      expect(stream.diagnostics, contains(reject ? '单路兼容' : '双路预读'));
+      final before = requests;
+      final seek = await client.getUrl(uri);
+      const skip = 9 * 1024 * 1024 + 37;
+      seek.headers.set('Range', 'bytes=$skip-${skip + 4095}');
+      final slice = await seek.close();
+      expect(slice.statusCode, 206);
+      expect(
+        await slice.fold<List<int>>([], (out, chunk) => out..addAll(chunk)),
+        data.sublist(base + skip, base + skip + 4096),
+      );
+      expect(requests, before);
+    });
+  }
   test('忽略 Range 的直链不下载整个镜像', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));

@@ -208,8 +208,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       'cache': 'yes',
       'cache-on-disk': 'no',
       'cache-pause': 'yes',
-      'cache-pause-wait': '2',
-      'audio-buffer': '0.4',
+      'cache-pause-wait': '3',
+      'audio-buffer': '0.6',
     };
     for (final entry in options.entries) {
       try {

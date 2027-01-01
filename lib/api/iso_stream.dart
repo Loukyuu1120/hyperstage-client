@@ -11,6 +11,7 @@ class IsoStream {
   IsoStream(this.entry);
   final Uri entry;
   final _http = HttpClient()
+    ..maxConnectionsPerHost = 3
     ..autoUncompress = false
     ..userAgent = userAgent
     ..connectionTimeout = const Duration(seconds: 10);
@@ -20,6 +21,10 @@ class IsoStream {
   int _size = 0;
   static const blockSize = 128 * 1024;
   final _blocks = <int, Uint8List>{};
+  static const _window = 8 * 1024 * 1024;
+  static const _batch = 256 * 1024;
+  bool _parallel = true;
+  int _readAhead = 0;
   int _requests = 0;
   int _ranges = 0;
   int _retries = 0;
@@ -40,6 +45,7 @@ class IsoStream {
 
   String get diagnostics =>
       '原盘解析 ${(_opening.elapsedMilliseconds / 1000).toStringAsFixed(1)} 秒'
+      '\n${_parallel ? '双路预读' : '单路兼容'} · 预读 $_readAhead 次'
       '\n区间请求 $_ranges 次 · 重试 $_retries 次 · 刷新直链 $_refreshes 次'
       '${_rate == null ? '' : '\n最近区间吞吐 ${_rate!.toStringAsFixed(1)} MB/s'}';
   Map<int, String> subtitleLanguages = const {};
@@ -86,10 +92,10 @@ class IsoStream {
     }
   }
 
-  Future<HttpClientResponse> _range(int start, int count) async {
+  Future<HttpClientResponse> _range(int start, int count, {bool Function()? stopped}) async {
     for (var attempt = 0; ; attempt++) {
       try {
-        return await _requestRange(start, count);
+        return await _requestRange(start, count, stopped);
       } catch (error) {
         if (_closed || attempt >= 1 || (error is! IOException && error is! TimeoutException)) rethrow;
         _retries++;
@@ -98,13 +104,17 @@ class IsoStream {
     }
   }
 
-  Future<HttpClientResponse> _requestRange(int start, int count) async {
+  Future<HttpClientResponse> _requestRange(int start, int count, bool Function()? stopped) async {
     var uri = _direct ?? entry;
     final last = start + count - 1;
     for (int n = 0; n < 7; n++) {
-      if (_closed) throw StateError('已停止');
+      if (_closed || stopped?.call() == true) throw StateError('已停止');
       _ranges++;
       final req = await _http.getUrl(uri);
+      if (_closed || stopped?.call() == true) {
+        req.abort();
+        throw StateError('已停止');
+      }
       req.followRedirects = false;
       req.headers.set('Range', 'bytes=$start-$last');
       req.headers.set('Accept-Encoding', 'identity');
@@ -136,6 +146,9 @@ class IsoStream {
         }
       }
       await res.listen(null).cancel();
+      if (stopped?.call() != true && _readAhead > 0 && (res.statusCode == 429 || res.statusCode == 503)) {
+        _parallel = false;
+      }
       if ([408, 429, 500, 502, 503, 504].contains(res.statusCode)) {
         throw HttpException('原盘区间暂时不可用 ${res.statusCode}');
       }
@@ -181,6 +194,53 @@ class IsoStream {
       offset += take;
     }
     return out.takeBytes();
+  }
+
+  // 只有下一段可以抢先下载。首段边读边发，后段完成得再早也不能越过首段。
+  // StreamController 只缓存尚未被消费的段，切换位置时不再向旧请求写入。
+  Stream<Uint8List> _segment(int offset, int length, bool Function() stopped) {
+    final output = StreamController<Uint8List>();
+    Future<void> read() async {
+      var received = 0;
+      var failures = 0;
+      final batch = BytesBuilder(copy: false);
+      try {
+        while (received < length && !stopped()) {
+          final before = received;
+          final input = await _range(offset + received, length - received, stopped: stopped);
+          if (stopped()) {
+            await input.listen(null).cancel();
+            return;
+          }
+          try {
+            await for (final chunk in input.timeout(const Duration(seconds: 12))) {
+              if (stopped()) return;
+              if (received + chunk.length > length) throw const FormatException('原盘区间超长');
+              received += chunk.length;
+              _recordBytes(chunk.length);
+              batch.add(chunk);
+              if (received == chunk.length || batch.length >= 64 * 1024) {
+                output.add(batch.takeBytes());
+              }
+            }
+            if (received == before) throw const HttpException('原盘流提前结束');
+          } catch (error) {
+            if (stopped()) return;
+            if ((error is! IOException && error is! TimeoutException) || ++failures > 2) rethrow;
+            _retries++;
+            await Future<void>.delayed(Duration(milliseconds: 200 * failures));
+          }
+        }
+        if (!stopped() && batch.isNotEmpty) output.add(batch.takeBytes());
+      } catch (error, stack) {
+        if (!stopped()) output.addError(error, stack);
+      } finally {
+        unawaited(output.close());
+      }
+    }
+
+    unawaited(read());
+    return output.stream;
   }
 
   Future<void> _serve(HttpRequest req) async {
@@ -230,35 +290,62 @@ class IsoStream {
           res.add(Uint8List.sublistView(cached, e.start - key, e.start - key + sent));
           await res.flush();
         }
-        while (sent < e.length) {
-          if (disconnected || _closed) return;
-          final before = sent;
-          final count = min(e.length - sent, 64 * 1024 * 1024);
-          final input = await _range(e.start + sent, count);
-          var pending = 0;
-          try {
-            await for (final chunk in input.timeout(const Duration(seconds: 15))) {
-              if (disconnected || _closed) return;
-              if (sent - before + chunk.length > count) throw const FormatException('原盘响应过长');
-              _recordBytes(chunk.length);
-              res.add(chunk);
-              sent += chunk.length;
-              pending += chunk.length;
-              // 首包立即发出，随后有界等待下游，避免每个网络分片都暂停上游。
-              if (sent == chunk.length || pending >= 256 * 1024) {
-                await res.flush();
-                pending = 0;
+        // 先向播放器发出 512 KiB，避免起播探测和短距离跳转立即占用两条连接。
+        final warm = sent + 2 * _batch;
+        var generation = 0;
+        var scheduled = sent;
+        var pending = 0;
+        Stream<Uint8List>? next;
+        Stream<Uint8List> schedule() {
+          final token = generation;
+          final count = min(e.length - scheduled, _window);
+          final offset = e.start + scheduled;
+          scheduled += count;
+          return _segment(offset, count, () => disconnected || _closed || token != generation);
+        }
+
+        try {
+          while (sent < e.length && !disconnected && !_closed) {
+            final current = next ?? schedule();
+            next = null;
+            void prefetch() {
+              if (_parallel && next == null && scheduled < e.length && sent >= warm) {
+                _readAhead++;
+                next = schedule();
               }
             }
-            if (sent == before) throw const HttpException('原盘流提前结束');
-            tries = 0;
-          } catch (error) {
-            if (_closed || disconnected || (error is! IOException && error is! TimeoutException) || ++tries > 2) {
-              rethrow;
+
+            prefetch();
+            try {
+              await for (final chunk in current) {
+                if (disconnected || _closed) return;
+                res.add(chunk);
+                sent += chunk.length;
+                pending += chunk.length;
+                if (sent == chunk.length || pending >= _batch) {
+                  await res.flush();
+                  pending = 0;
+                  prefetch();
+                }
+              }
+            } catch (error) {
+              if (disconnected ||
+                  _closed ||
+                  tries++ > 0 ||
+                  error is! IOException && error is! TimeoutException && error is! FormatException) {
+                rethrow;
+              }
+              // 并发受限时丢弃预读，从已交付的精确位置单路重试。
+              generation++;
+              next = null;
+              scheduled = sent;
+              _parallel = false;
+              _retries++;
             }
-            _retries++;
-            await Future<void>.delayed(Duration(milliseconds: 250 * tries));
           }
+          if (disconnected || _closed) return;
+        } finally {
+          generation++;
         }
       }
     } catch (_) {
