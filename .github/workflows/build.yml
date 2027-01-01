@@ -13,8 +13,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          sha=68060367f59bbf9a9fbd87255d7b8dc462ec30a7
-          run=52958057436
+          sha=f387cbb32308d91921b4147ffd2d87e2bc2a3b5c
+          run=53062277750
           test "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)" = "$sha"
           for name in android-apk ios-ipa-unsigned; do
             id=$(gh api "repos/$GH_REPO/actions/runs/$run/artifacts" --jq ".artifacts[] | select(.name==\"$name\") | .id")
@@ -40,4 +40,4 @@ jobs:
           done
           sha256sum *.apk *.ipa > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release create preview-6806036 *.apk *.ipa SHA256SUMS.txt --target "$sha" --prerelease --latest=false --title '放映台 · 播放菜单、原盘与画中画更新 · 6806036' --notes "构建自 main 提交 $sha 。Android 手机优先使用 arm64-v8a，APK 使用调试签名。iOS 为未签名 IPA，需自行签名安装。"
+          gh release create preview-f387cbb *.apk *.ipa SHA256SUMS.txt --target "$sha" --prerelease --latest=false --title '放映台 · 原盘直读、媒体库与下载管理更新 · f387cbb' --notes "构建自 main 提交 $sha 。Android 手机优先使用 arm64-v8a，APK 使用调试签名。iOS 为未签名 IPA，需自行签名安装。"
