@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -5,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'state/session.dart';
 import 'ui/connect_page.dart';
 import 'ui/detail_page.dart';
+import 'ui/download_page.dart';
 import 'ui/home_page.dart';
 import 'ui/library_page.dart';
 import 'ui/me_page.dart';
@@ -57,6 +59,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(path: '/views', builder: (_, _) => const ViewsPage()),
+      GoRoute(path: '/downloads', builder: (_, _) => const DownloadPage()),
       GoRoute(path: '/search', builder: (_, _) => const SearchPage()),
       GoRoute(path: '/history', builder: (_, _) => const CollectionPage(history: true)),
       GoRoute(
@@ -102,16 +105,30 @@ class _Shell extends StatelessWidget {
     GlassNavItem(Icons.person_outline_rounded, Icons.person_rounded, '我的'),
   ];
 
+  void _go(int i) {
+    if (i != shell.currentIndex) HapticFeedback.selectionClick();
+    shell.goBranch(i, initialLocation: i == shell.currentIndex);
+  }
+
   @override
   Widget build(BuildContext context) {
+    // 平板和以后的桌面端：导航放在左边，页面往右让出位置
+    if (useNavRail(context)) {
+      return Scaffold(
+        body: Row(
+          children: [
+            GlassNavRail(items: _items, index: shell.currentIndex, onTap: _go),
+            Expanded(
+              child: MediaQuery.removePadding(context: context, removeLeft: true, child: shell),
+            ),
+          ],
+        ),
+      );
+    }
     return Scaffold(
       extendBody: true,
       body: shell,
-      bottomNavigationBar: GlassNavBar(
-        items: _items,
-        index: shell.currentIndex,
-        onTap: (i) => shell.goBranch(i, initialLocation: i == shell.currentIndex),
-      ),
+      bottomNavigationBar: GlassNavBar(items: _items, index: shell.currentIndex, onTap: _go),
     );
   }
 }

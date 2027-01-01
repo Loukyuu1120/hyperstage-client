@@ -30,7 +30,17 @@ class DetailBackdrop extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                image,
+                // 进详情页时封面从微微放大慢慢退到原大，像镜头推开
+                if (reduced)
+                  image
+                else
+                  TweenAnimationBuilder<double>(
+                    tween: Tween(begin: 1.08, end: 1),
+                    duration: const Duration(milliseconds: 1400),
+                    curve: Curves.easeOutCubic,
+                    builder: (_, v, child) => Transform.scale(scale: v, child: child),
+                    child: image,
+                  ),
                 const DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(

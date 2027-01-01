@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -175,6 +177,64 @@ class _Spotlight extends ConsumerStatefulWidget {
 
 class _SpotlightState extends ConsumerState<_Spotlight> {
   int _index = 0;
+  final _pager = PageController();
+  Timer? _auto;
+
+  @override
+  void initState() {
+    super.initState();
+    _restartAuto();
+  }
+
+  @override
+  void dispose() {
+    _auto?.cancel();
+    _pager.dispose();
+    super.dispose();
+  }
+
+  /// 每 7 秒自动翻到下一张；手动翻过以后重新计时
+  void _restartAuto() {
+    _auto?.cancel();
+    if (widget.slides.length < 2) return;
+    _auto = Timer.periodic(const Duration(seconds: 7), (_) {
+      // 不在首页（切到别的标签、进了详情）时不翻
+      if (!mounted || !_pager.hasClients) return;
+      if (MediaQuery.disableAnimationsOf(context) || !TickerMode.valuesOf(context).enabled) return;
+      if (_pager.position.isScrollingNotifier.value) return;
+      _pager.animateToPage(
+        (_index + 1) % widget.slides.length,
+        duration: const Duration(milliseconds: 750),
+        curve: Curves.easeInOutCubic,
+      );
+    });
+  }
+
+  /// 当前翻页位置离第 i 张有多远：0 是正对着，±1 是整张翻出去
+  double _delta(int i) {
+    if (!_pager.hasClients || !_pager.position.haveDimensions) return (_index - i).toDouble();
+    return (_pager.page ?? _index.toDouble()) - i;
+  }
+
+  /// 背景图比翻页慢一拍（视差），文字跟着淡出并往反方向挪一点
+  Widget _parallax(int i, double shift, Widget child) => AnimatedBuilder(
+    animation: _pager,
+    child: child,
+    builder: (_, c) => Transform.translate(offset: Offset(_delta(i) * shift, 0), child: c),
+  );
+
+  Widget _fadeText(int i, Widget child) => AnimatedBuilder(
+    animation: _pager,
+    child: child,
+    builder: (_, c) {
+      final d = _delta(i);
+      return Opacity(
+        opacity: (1 - d.abs() * 1.4).clamp(0.0, 1.0),
+        child: Transform.translate(offset: Offset(-d * 48, 0), child: c),
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) {
     final h = widget.home;
@@ -200,8 +260,12 @@ class _SpotlightState extends ConsumerState<_Spotlight> {
           fit: StackFit.expand,
           children: [
             PageView.builder(
+              controller: _pager,
               itemCount: widget.slides.length,
-              onPageChanged: (i) => setState(() => _index = i),
+              onPageChanged: (i) {
+                setState(() => _index = i);
+                _restartAuto();
+              },
               itemBuilder: (_, i) {
                 final it = widget.slides[i];
                 final url = c.backdropFor(it, maxWidth: 1280) ?? c.posterFor(it, maxWidth: 900);
@@ -225,7 +289,7 @@ class _SpotlightState extends ConsumerState<_Spotlight> {
                 return Stack(
                   fit: StackFit.expand,
                   children: [
-                    NetImage(url),
+                    _parallax(i, size.width * .4, NetImage(url)),
                     DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
@@ -246,86 +310,89 @@ class _SpotlightState extends ConsumerState<_Spotlight> {
                       left: 18,
                       right: 18,
                       bottom: 62,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '$type  ·  $label',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                              letterSpacing: 1,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            it.displayName,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 30,
-                              height: 1.16,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          if (meta.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 10),
-                              child: Text(
-                                meta.join('  ·  '),
-                                style: const TextStyle(color: Colors.white70, fontSize: 14),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                      child: _fadeText(
+                        i,
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '$type  ·  $label',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                                letterSpacing: 1,
                               ),
                             ),
-                          MediaMarks(it.marks, compact: true),
-                          const SizedBox(height: 18),
-                          Row(
-                            children: [
-                              if (it.isPlayable) ...[
-                                _Action(
-                                  icon: Icons.play_arrow_rounded,
-                                  label: '播放',
-                                  primary: true,
-                                  onTap: () => playItem(context, it),
+                            const SizedBox(height: 10),
+                            Text(
+                              it.displayName,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 30,
+                                height: 1.16,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            if (meta.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Text(
+                                  meta.join('  ·  '),
+                                  style: const TextStyle(color: Colors.white70, fontSize: 14),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                                const SizedBox(width: 10),
-                              ],
-                              _Action(
-                                icon: it.isPlayable ? Icons.info_outline_rounded : Icons.format_list_bulleted_rounded,
-                                label: it.isPlayable ? '详细信息' : '查看详情',
-                                primary: !it.isPlayable,
-                                onTap: () => openItem(context, it),
                               ),
-                            ],
-                          ),
-                          if (it.progress > 0 && it.progress < 1)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 14),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(3),
-                                      child: LinearProgressIndicator(
-                                        value: it.progress,
-                                        minHeight: 3,
-                                        color: accentRed,
-                                        backgroundColor: Colors.white24,
-                                      ),
-                                    ),
+                            MediaMarks(it.marks, compact: true),
+                            const SizedBox(height: 18),
+                            Row(
+                              children: [
+                                if (it.isPlayable) ...[
+                                  _Action(
+                                    icon: Icons.play_arrow_rounded,
+                                    label: '播放',
+                                    primary: true,
+                                    onTap: () => playItem(context, it),
                                   ),
                                   const SizedBox(width: 10),
-                                  Text(
-                                    '已看 ${(it.progress * 100).round()}%',
-                                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                                  ),
                                 ],
-                              ),
+                                _Action(
+                                  icon: it.isPlayable ? Icons.info_outline_rounded : Icons.format_list_bulleted_rounded,
+                                  label: it.isPlayable ? '详细信息' : '查看详情',
+                                  primary: !it.isPlayable,
+                                  onTap: () => openItem(context, it),
+                                ),
+                              ],
                             ),
-                        ],
+                            if (it.progress > 0 && it.progress < 1)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 14),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(3),
+                                        child: LinearProgressIndicator(
+                                          value: it.progress,
+                                          minHeight: 3,
+                                          color: StageAccent.of(context),
+                                          backgroundColor: Colors.white24,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Text(
+                                      '已看 ${(it.progress * 100).round()}%',
+                                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ],

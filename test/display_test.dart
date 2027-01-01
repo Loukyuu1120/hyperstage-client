@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hyperstage/ui/me_page.dart';
 import 'package:hyperstage/api/client.dart';
 import 'package:hyperstage/api/models.dart';
 import 'package:hyperstage/main.dart';
@@ -318,12 +319,17 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await start(tester, const Size(320, 640));
     await tap(tester, find.text('我的'));
-    await Scrollable.ensureVisible(tester.element(find.text('外观')), alignment: 0.5);
+    await tester.scrollUntilVisible(
+      find.text('深浅色'),
+      200,
+      scrollable: find.descendant(of: find.byType(MePage), matching: find.byType(Scrollable)).first,
+    );
+    await Scrollable.ensureVisible(tester.element(find.text('深浅色')), alignment: 0.5);
     await tester.pumpAndSettle();
     await tap(tester, find.text('深色'));
     await tester.tap(find.text('浅色').last);
     await tester.pumpAndSettle();
-    expect(Theme.of(tester.element(find.text('外观'))).brightness, Brightness.light);
+    expect(Theme.of(tester.element(find.text('深浅色'))).brightness, Brightness.light);
     await tap(tester, find.text('分类'));
     await tap(tester, find.text('标签  1'));
     expect(find.text('海岸'), findsOneWidget);

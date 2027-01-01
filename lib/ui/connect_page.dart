@@ -3,8 +3,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../state/session.dart';
+import 'widgets/accounts.dart';
 
-/// 第一次打开：填服务器地址，选用户，输密码。
+/// 第一次打开：填服务器地址，选用户，输密码。登录过的账号列在上面，点一下就能回去。
 class ConnectPage extends ConsumerStatefulWidget {
   const ConnectPage({super.key});
 
@@ -102,6 +103,14 @@ class _ConnectPageState extends ConsumerState<ConnectPage> {
                 const SizedBox(height: 8),
                 Text(connected ? '已连上 $_serverName' : '连接你的放映台服务器',
                     style: text.bodyMedium, textAlign: TextAlign.center),
+                if (!connected && ref.watch(savedSessionsProvider).isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  Text('已保存的账号', style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 6),
+                  Card(margin: EdgeInsets.zero, clipBehavior: Clip.antiAlias, child: const AccountList()),
+                  const SizedBox(height: 8),
+                  Text('或者添加新的', style: text.bodySmall, textAlign: TextAlign.center),
+                ],
                 const SizedBox(height: 24),
                 TextField(
                   controller: _url,

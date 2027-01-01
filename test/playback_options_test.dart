@@ -89,4 +89,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('自动跳过片头'), findsNothing);
   });
+
+  test('音轨字幕按剧记住，换一部剧互不影响', () async {
+    SharedPreferences.setMockInitialValues({});
+    final o = PlaybackOptions(await SharedPreferences.getInstance(), 'u');
+    o.scope = 'library.s1.1';
+    expect(o.track('audio'), isNull);
+    o.setTrack('audio', 'jpn|日语');
+    o.setTrack('subtitle', 'off');
+    expect(o.track('audio'), 'jpn|日语');
+    o.scope = 'library.s2.1';
+    expect(o.track('audio'), isNull);
+    o.scope = 'library.s1.1';
+    expect(o.track('subtitle'), 'off');
+  });
+
+  test('手动选的版本按剧记住，可以清掉', () async {
+    SharedPreferences.setMockInitialValues({});
+    final o = PlaybackOptions(await SharedPreferences.getInstance(), 'u');
+    o.scope = 'library.s1.1';
+    expect(o.version, isNull);
+    o.version = '4K';
+    expect(o.version, '4K');
+    o.scope = 'library.s2.1';
+    expect(o.version, isNull);
+    o.scope = 'library.s1.1';
+    o.version = null;
+    expect(o.version, isNull);
+  });
 }

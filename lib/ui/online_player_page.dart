@@ -2,6 +2,7 @@ import '../state/subtitle_selection.dart';
 
 import 'dart:io';
 
+import '../state/stream_tuning.dart';
 import 'widgets/playback_host.dart';
 
 import 'dart:async';
@@ -42,7 +43,7 @@ class OnlinePlayerPage extends ConsumerStatefulWidget {
 
 class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
   final _playerNotice = PlayerNotice();
-  late final Player _player = Player();
+  late final Player _player = Player(configuration: streamPlayerConfiguration);
   late final _subtitles = SubtitleSelection(_player);
   late final VideoColor _color;
   PlaybackHostState? _host;
@@ -80,6 +81,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     super.initState();
     _options.scope = 'online.$sourceId.${show.id}';
     _color = VideoColor(_player);
+    tuneForStreaming(_player);
     PlayerScreen.enter();
     _host = PlaybackHost.of(context);
     _host?.attach(_player);
@@ -97,7 +99,15 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
       ..add(_player.stream.error.listen(_onError))
       ..add(
         _player.stream.completed.listen((done) {
-          if (done && mounted && _ready) _finish();
+          if (!done || !mounted || !_ready) return;
+          // 网站断流或地址过期时 mpv 也报「放完了」，离结尾还远就重连，不跳下一集
+          final total = _player.state.duration;
+          final pos = _color.nativePlayback.position ?? _player.state.position;
+          if (total > Duration.zero && pos + const Duration(seconds: 8) < total && _reconnects < 3) {
+            _reconnect(pos);
+          } else {
+            _finish();
+          }
         }),
       );
     _saveTimer = Timer.periodic(const Duration(seconds: 10), (_) => _save());
@@ -130,8 +140,33 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     }
   }
 
+  int _reconnects = 0;
+
+  Future<void> _reconnect(Duration pos) async {
+    _reconnects++;
+    if (_direct) {
+      await _fallback('直连中断了');
+      return;
+    }
+    final seq = _seq;
+    final m = pos.inMinutes, sec = pos.inSeconds % 60;
+    setState(() => _notice = '播放中断了，正在从 $m:${'$sec'.padLeft(2, '0')} 接着放…');
+    try {
+      // 中转地址也可能过期，重新向放映台要一次
+      final p = await _client.onlinePlay(sourceId, show.episodes[_index].id);
+      if (seq != _seq || !mounted) return;
+      _play = p;
+      await _start(p.relayUrl, direct: false, startMs: pos.inMilliseconds);
+    } catch (e) {
+      if (seq == _seq && mounted) setState(() => _error = '$e');
+    } finally {
+      if (seq == _seq && mounted && _notice?.startsWith('播放中断了') == true) setState(() => _notice = null);
+    }
+  }
+
   Future<void> _openEpisode(int i, int startMs) async {
     final seq = ++_seq;
+    _reconnects = 0;
     final saved = _save();
     if (_ready && _player.state.playing) _player.pause();
     _ready = false;

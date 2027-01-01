@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'item_actions.dart';
 import '../player_page.dart';
 import 'playback_host.dart';
@@ -100,6 +102,21 @@ class _NetImageState extends ConsumerState<NetImage> {
 
 const accentRed = Color(0xFFFF3949);
 
+/// 当前主题色里较浓的那一档，用在角标、进度条这类白字或细条上
+class StageAccent extends ThemeExtension<StageAccent> {
+  const StageAccent(this.strong);
+  final Color strong;
+
+  static Color of(BuildContext context) => Theme.of(context).extension<StageAccent>()?.strong ?? accentRed;
+
+  @override
+  StageAccent copyWith({Color? strong}) => StageAccent(strong ?? this.strong);
+
+  @override
+  StageAccent lerp(StageAccent? other, double t) =>
+      other == null ? this : StageAccent(Color.lerp(strong, other.strong, t)!);
+}
+
 class SectionTitle extends StatelessWidget {
   const SectionTitle(this.title, {super.key, this.onMore, this.trailing});
   final String title;
@@ -158,6 +175,120 @@ SliverGridDelegate posterGrid(BuildContext context, double available, {bool wide
   );
 }
 
+/// 列表项进场：从下面一点点浮上来并淡入。前一屏的项目按顺序错开一点点出现，
+/// 往下滚出来的项目直接淡入，不用等。
+class EntryFade extends StatefulWidget {
+  const EntryFade({super.key, required this.index, required this.child});
+  final int index;
+  final Widget child;
+
+  static const stagger = Duration(milliseconds: 28);
+  static const duration = Duration(milliseconds: 380);
+
+  @override
+  State<EntryFade> createState() => _EntryFadeState();
+}
+
+class _EntryFadeState extends State<EntryFade> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: EntryFade.duration);
+  late final Animation<double> _t = CurvedAnimation(parent: _c, curve: Curves.easeOutCubic);
+  Timer? _delay;
+
+  @override
+  void initState() {
+    super.initState();
+    // 系统开了「减少动态效果」时直接显示
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (MediaQuery.maybeDisableAnimationsOf(context) == true) {
+        _c.value = 1;
+        return;
+      }
+      final i = widget.index;
+      if (i < 12) {
+        _delay = Timer(EntryFade.stagger * i, () => mounted ? _c.forward() : null);
+      } else {
+        _c.forward();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _t,
+    child: widget.child,
+    builder: (_, child) => Opacity(
+      opacity: _t.value,
+      child: Transform.translate(offset: Offset(0, 18 * (1 - _t.value)), child: child),
+    ),
+  );
+}
+
+/// 状态切换的图标（收藏、已看）：换图标时弹一下，打开时还会轻震
+class PopIcon extends StatelessWidget {
+  const PopIcon(this.icon, {super.key, this.color, this.on = false});
+  final IconData icon;
+  final Color? color;
+  final bool on;
+
+  @override
+  Widget build(BuildContext context) => AnimatedSwitcher(
+    duration: const Duration(milliseconds: 420),
+    switchInCurve: Curves.elasticOut,
+    switchOutCurve: Curves.easeIn,
+    transitionBuilder: (child, a) => ScaleTransition(
+      scale: Tween(begin: on ? .4 : .7, end: 1.0).animate(a),
+      child: FadeTransition(opacity: a, child: child),
+    ),
+    child: Icon(icon, key: ValueKey((icon, on)), color: color),
+  );
+}
+
+/// 按下时轻轻缩小一点，松手弹回，手指一滑（在滚动）就不缩
+class PressScale extends StatefulWidget {
+  const PressScale({super.key, required this.child, this.scale = .96});
+  final Widget child;
+  final double scale;
+
+  @override
+  State<PressScale> createState() => _PressScaleState();
+}
+
+class _PressScaleState extends State<PressScale> {
+  bool _down = false;
+  Offset _start = Offset.zero;
+
+  void _set(bool v) {
+    if (_down != v && mounted) setState(() => _down = v);
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (e) {
+      _start = e.position;
+      _set(true);
+    },
+    onPointerMove: (e) {
+      if ((e.position - _start).distance > 8) _set(false);
+    },
+    onPointerUp: (_) => _set(false),
+    onPointerCancel: (_) => _set(false),
+    child: AnimatedScale(
+      scale: _down ? widget.scale : 1,
+      duration: Duration(milliseconds: _down ? 90 : 160),
+      curve: Curves.easeOut,
+      child: widget.child,
+    ),
+  );
+}
+
 class PosterCard extends ConsumerWidget {
   const PosterCard(this.item, {super.key, this.width = 112, this.wide = false});
   final BaseItem item;
@@ -180,142 +311,147 @@ class PosterCard extends ConsumerWidget {
         : c?.posterFor(item);
     return SizedBox(
       width: width,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => openItem(context, item),
-        onLongPress: !item.isPlayable && item.type != 'Series' && item.type != 'Season'
-            ? null
-            : () {
-                final box = context.findRenderObject() as RenderBox;
-                itemActions(context, ref, item, point: box.localToGlobal(box.size.center(Offset.zero)));
-              },
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: wide ? 16 / 9 : 2 / 3,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(11),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    NetImage(image, fallbackTitle: wide ? null : item.displayName),
-                    if (episode.isNotEmpty || specs.isNotEmpty)
-                      Positioned(
-                        left: 5,
-                        right: item.played || (item.unplayedCount ?? 0) > 0 ? 32 : 5,
-                        top: 6,
-                        child: Align(
-                          alignment: Alignment.topLeft,
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: const Color(0xdc151925),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                                child: Text(
-                                  [
-                                    if (episode.isNotEmpty) episode,
-                                    if (specs.isNotEmpty && (wide || episode.isEmpty)) specs,
-                                  ].join('   '),
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w700,
+      child: PressScale(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => openItem(context, item),
+          onLongPress: !item.isPlayable && item.type != 'Series' && item.type != 'Season'
+              ? null
+              : () {
+                  final box = context.findRenderObject() as RenderBox;
+                  itemActions(context, ref, item, point: box.localToGlobal(box.size.center(Offset.zero)));
+                },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AspectRatio(
+                aspectRatio: wide ? 16 / 9 : 2 / 3,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(11),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      NetImage(image, fallbackTitle: wide ? null : item.displayName),
+                      if (episode.isNotEmpty || specs.isNotEmpty)
+                        Positioned(
+                          left: 5,
+                          right: item.played || (item.unplayedCount ?? 0) > 0 ? 32 : 5,
+                          top: 6,
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: const Color(0xdc151925),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                  child: Text(
+                                    [
+                                      if (episode.isNotEmpty) episode,
+                                      if (specs.isNotEmpty && (wide || episode.isEmpty)) specs,
+                                    ].join('   '),
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    if (wide && item.isPlayable)
-                      Center(
-                        child: IconButton(
-                          tooltip: '播放',
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.black38,
-                            side: const BorderSide(color: Colors.white, width: 1.5),
-                            foregroundColor: Colors.white,
+                      if (wide && item.isPlayable)
+                        Center(
+                          child: IconButton(
+                            tooltip: '播放',
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.black38,
+                              side: const BorderSide(color: Colors.white, width: 1.5),
+                              foregroundColor: Colors.white,
+                            ),
+                            icon: const Icon(Icons.play_arrow_rounded, size: 27),
+                            onPressed: () => playItem(context, item),
                           ),
-                          icon: const Icon(Icons.play_arrow_rounded, size: 27),
-                          onPressed: () => playItem(context, item),
                         ),
-                      ),
-                    if (item.played || (item.unplayedCount ?? 0) > 0)
-                      Positioned(
-                        top: 6,
-                        right: 6,
-                        child: Container(
-                          constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
-                          alignment: Alignment.center,
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          decoration: BoxDecoration(color: accentRed, borderRadius: BorderRadius.circular(14)),
-                          child: item.played
-                              ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
-                              : Text(
-                                  '${item.unplayedCount}',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                        ),
-                      ),
-                    if (!wide && score != null && score > 0)
-                      Positioned(
-                        left: -19,
-                        bottom: 4,
-                        child: Transform.rotate(
-                          angle: .7854,
+                      if (item.played || (item.unplayedCount ?? 0) > 0)
+                        Positioned(
+                          top: 6,
+                          right: 6,
                           child: Container(
-                            color: accentRed,
+                            constraints: const BoxConstraints(minWidth: 21, minHeight: 21),
                             alignment: Alignment.center,
-                            width: 66,
-                            height: 17,
-                            child: Text(
-                              score.toStringAsFixed(1),
-                              textScaler: TextScaler.noScaling,
-                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            decoration: BoxDecoration(
+                              color: StageAccent.of(context),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: item.played
+                                ? const Icon(Icons.check_rounded, size: 15, color: Colors.white)
+                                : Text(
+                                    '${item.unplayedCount}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      if (!wide && score != null && score > 0)
+                        Positioned(
+                          left: -19,
+                          bottom: 4,
+                          child: Transform.rotate(
+                            angle: .7854,
+                            child: Container(
+                              color: StageAccent.of(context),
+                              alignment: Alignment.center,
+                              width: 66,
+                              height: 17,
+                              child: Text(
+                                score.toStringAsFixed(1),
+                                textScaler: TextScaler.noScaling,
+                                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    if (pct > 0 && pct < 1)
-                      Positioned(
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        child: LinearProgressIndicator(
-                          value: pct,
-                          color: accentRed,
-                          backgroundColor: Colors.white38,
-                          minHeight: 3,
+                      if (pct > 0 && pct < 1)
+                        Positioned(
+                          bottom: 0,
+                          left: 0,
+                          right: 0,
+                          child: LinearProgressIndicator(
+                            value: pct,
+                            color: StageAccent.of(context),
+                            backgroundColor: Colors.white38,
+                            minHeight: 3,
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              item.displayName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 14, height: 1.35, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              item.caption,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, height: 1.3, color: Theme.of(context).colorScheme.onSurfaceVariant),
-            ),
-          ],
+              const SizedBox(height: 6),
+              Text(
+                item.displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14, height: 1.35, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                item.caption,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, height: 1.3, color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -361,7 +497,10 @@ class ItemRow extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             itemCount: items.length,
             separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (_, i) => PosterCard(items[i], width: w, wide: wide),
+            itemBuilder: (_, i) => EntryFade(
+              index: i,
+              child: PosterCard(items[i], width: w, wide: wide),
+            ),
           ),
         ),
       ],
@@ -414,23 +553,100 @@ class AsyncBody<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return value.when(
-      data: builder,
-      loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('$e', textAlign: TextAlign.center),
-              if (onRetry != null) ...[
-                const SizedBox(height: 12),
-                FilledButton.tonal(onPressed: onRetry, child: const Text('重试')),
-              ],
-            ],
-          ),
+    // 骨架、内容、出错之间交叉淡入，内容出来时还会从下面轻轻浮上来一点
+    final (key, child) = value.when(
+      data: (d) => ('data', builder(d)),
+      loading: () => ('loading', const LoadingSkeleton()),
+      error: (e, _) => (
+        'error',
+        Center(
+          child: SingleChildScrollView(child: ErrorPanel('$e', onRetry: onRetry)),
         ),
+      ),
+    );
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 320),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeIn,
+      layoutBuilder: (current, previous) => Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: (child.key as ValueKey?)?.value == 'data'
+            ? SlideTransition(
+                position: Tween(begin: const Offset(0, .025), end: Offset.zero).animate(animation),
+                child: child,
+              )
+            : child,
+      ),
+      child: KeyedSubtree(key: ValueKey(key), child: child),
+    );
+  }
+}
+
+/// 出错时的面板：图标按原因换（连不上、登录失效、其他），下面是原因和重试。
+class ErrorPanel extends StatelessWidget {
+  const ErrorPanel(this.message, {super.key, this.onRetry, this.hint});
+  final String message;
+  final String? hint;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final offline = RegExp('连不上|超时|网络|timeout|connection', caseSensitive: false).hasMatch(message);
+    final auth = message.contains('登录');
+    final icon = offline
+        ? Icons.wifi_off_rounded
+        : auth
+        ? Icons.lock_clock_rounded
+        : Icons.cloud_off_rounded;
+    final title = offline
+        ? '连不上服务器'
+        : auth
+        ? '需要重新登录'
+        : '没加载出来';
+    return Container(
+      margin: const EdgeInsets.all(16),
+      constraints: const BoxConstraints(maxWidth: 420),
+      padding: const EdgeInsets.fromLTRB(22, 30, 22, 24),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: const Color(0x26FF5A4E), borderRadius: BorderRadius.circular(16)),
+            child: Icon(icon, size: 28, color: const Color(0xFFFF7A70)),
+          ),
+          const SizedBox(height: 14),
+          Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
+          ),
+          if (hint != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              hint!,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5, height: 1.5),
+            ),
+          ],
+          if (onRetry != null) ...[
+            const SizedBox(height: 18),
+            FilledButton.tonalIcon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('重试'),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -449,4 +665,72 @@ String formatTicks(int ticks) {
   final d = Duration(microseconds: ticks ~/ 10);
   final h = d.inHours, m = d.inMinutes % 60;
   return h > 0 ? '$h 小时 $m 分钟' : '$m 分钟';
+}
+
+/// 加载中的骨架：几排灰块慢慢闪，比转圈更像页面马上要出来。地方太小时还是转圈。
+class LoadingSkeleton extends StatefulWidget {
+  const LoadingSkeleton({super.key});
+  @override
+  State<LoadingSkeleton> createState() => _LoadingSkeletonState();
+}
+
+class _LoadingSkeletonState extends State<LoadingSkeleton> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100))
+    ..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context).colorScheme.surfaceContainerHigh;
+    Widget block(double w, double h, {double r = 12}) => Container(
+      width: w,
+      height: h,
+      decoration: BoxDecoration(color: base, borderRadius: BorderRadius.circular(r)),
+    );
+    return LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxHeight < 320 || box.maxWidth < 240) return const Center(child: CircularProgressIndicator());
+        return FadeTransition(
+          opacity: Tween(begin: 0.45, end: 1.0).animate(CurvedAnimation(parent: _c, curve: Curves.easeInOut)),
+          child: ClipRect(
+            child: SingleChildScrollView(
+              physics: const NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top + 12, 16, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  block(box.maxWidth - 32, (box.maxWidth - 32) * 9 / 16, r: 18),
+                  for (var row = 0; row < 3; row++) ...[
+                    const SizedBox(height: 22),
+                    block(120, 18, r: 6),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        for (var i = 0; i < 3; i++) ...[
+                          if (i > 0) const SizedBox(width: 12),
+                          Expanded(
+                            child: AspectRatio(
+                              aspectRatio: 2 / 3,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(color: base, borderRadius: BorderRadius.circular(12)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

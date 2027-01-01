@@ -10,6 +10,7 @@ import 'router.dart';
 import 'state/online.dart';
 import 'state/display.dart';
 import 'state/session.dart';
+import 'ui/widgets/common.dart' show StageAccent;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -32,15 +33,15 @@ Future<void> main() async {
   );
 }
 
-ThemeData stageTheme([Brightness brightness = Brightness.dark]) {
+ThemeData stageTheme([Brightness brightness = Brightness.dark, Accent accent = Accent.stage]) {
   final dark = brightness == Brightness.dark;
   final bg = Color(dark ? 0xFF0D0D11 : 0xFFFFFFFF);
   final card = Color(dark ? 0xFF1B1B20 : 0xFFF4F4F7);
   final ink = Color(dark ? 0xFFF7F6F9 : 0xFF161619);
   final muted = Color(dark ? 0xFFACABB5 : 0xFF6A6972);
   final stroke = Color(dark ? 0x1CFFFFFF : 0x16000000);
-  final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFFFF454F), brightness: brightness).copyWith(
-    primary: Color(dark ? 0xFFFF696B : 0xFFD8233B),
+  final scheme = ColorScheme.fromSeed(seedColor: accent.seed, brightness: brightness).copyWith(
+    primary: dark ? accent.dark : accent.light,
     onPrimary: dark ? Colors.black : Colors.white,
     surface: bg,
     onSurface: ink,
@@ -53,6 +54,15 @@ ThemeData stageTheme([Brightness brightness = Brightness.dark]) {
   );
   return ThemeData(
     colorScheme: scheme,
+    // 页面转场：安卓用新的淡入前推；苹果不在表里，沿用系统的右滑进入和边缘返回
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+      },
+    ),
+    extensions: [StageAccent(accent.seed)],
     scaffoldBackgroundColor: bg,
     appBarTheme: AppBarTheme(
       backgroundColor: bg,
@@ -87,7 +97,7 @@ ThemeData stageTheme([Brightness brightness = Brightness.dark]) {
     dividerTheme: DividerThemeData(color: stroke),
     switchTheme: SwitchThemeData(
       trackColor: WidgetStateProperty.resolveWith(
-        (states) => states.contains(WidgetState.selected) ? const Color(0xFFFF5059) : muted.withValues(alpha: .35),
+        (states) => states.contains(WidgetState.selected) ? accent.seed : muted.withValues(alpha: .35),
       ),
       trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
       thumbColor: const WidgetStatePropertyAll(Colors.white),
@@ -100,11 +110,12 @@ class HyperStageApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final accent = ref.watch(accentProvider);
     return MaterialApp.router(
       title: '放映台',
       debugShowCheckedModeBanner: false,
-      theme: stageTheme(Brightness.light),
-      darkTheme: stageTheme(),
+      theme: stageTheme(Brightness.light, accent),
+      darkTheme: stageTheme(Brightness.dark, accent),
       themeMode: ref.watch(displayModeProvider),
       routerConfig: ref.watch(routerProvider),
       builder: (context, child) => PlaybackHost(child: child!),

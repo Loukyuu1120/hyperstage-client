@@ -6,8 +6,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api/client.dart';
 import '../state/display.dart';
+import '../state/playback_options.dart';
 import '../state/online.dart';
 import '../state/session.dart';
+import 'widgets/accounts.dart';
 import 'widgets/common.dart';
 import 'widgets/danmu_settings.dart';
 import 'widgets/glass.dart';
@@ -27,9 +29,10 @@ class MePage extends ConsumerWidget {
     final avatar = ref.watch(_avatarProvider).value;
     final recent = history?.items ?? const [];
     return Scaffold(
-      appBar: const StageBar(),
+      extendBodyBehindAppBar: true,
+      appBar: const StageBar(glass: true),
       body: ListView(
-        padding: EdgeInsets.only(bottom: navInset(context)),
+        padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + 56, bottom: navInset(context)),
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 18, 16, 20),
@@ -83,17 +86,13 @@ class MePage extends ConsumerWidget {
           ),
           if (recent.isNotEmpty)
             ItemRow(title: '最近看过', items: recent.take(10).toList(), wide: true, onMore: () => context.push('/history')),
-          const SectionTitle('播放和显示'),
+          const SectionTitle('播放'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Panel(
               child: Column(
                 children: [
-                  ListTile(
-                    leading: const Icon(Icons.download_outlined),
-                    title: const Text('下载管理'),
-                    onTap: () => openDownloads(context),
-                  ),
+                  if (s != null) _AutoSkipSwitch(account: '${s.serverId}.${s.userId}'),
                   ListTile(
                     leading: const Icon(Icons.chat_bubble_outline),
                     title: const Text('弹幕 API'),
@@ -101,8 +100,23 @@ class MePage extends ConsumerWidget {
                     onTap: () => editDanmu(context),
                   ),
                   ListTile(
+                    leading: const Icon(Icons.download_outlined),
+                    title: const Text('下载管理'),
+                    onTap: () => openDownloads(context),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SectionTitle('外观'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Panel(
+              child: Column(
+                children: [
+                  ListTile(
                     leading: const Icon(Icons.contrast_rounded),
-                    title: const Text('外观'),
+                    title: const Text('深浅色'),
                     trailing: DropdownButton<ThemeMode>(
                       value: mode,
                       underline: const SizedBox.shrink(),
@@ -116,21 +130,17 @@ class MePage extends ConsumerWidget {
                       },
                     ),
                   ),
-                  const Divider(height: 1, indent: 16, endIndent: 16),
-                  SwitchListTile(
-                    title: const Text('在线片源优先直连'),
-                    subtitle: const Text('本机直接访问短剧 TV、SUB 影视、MangaDex 和包子漫画，搜索词也会发给站点。失败时改走放映台。短剧 TV 使用明文 HTTP。'),
-                    value: ref.watch(directBrowsingProvider),
-                    onChanged: (v) async {
-                      try {
-                        await ref.read(directBrowsingProvider.notifier).setEnabled(v);
-                      } catch (e) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                        }
-                      }
-                    },
-                  ),
+                  const _AccentPicker(),
+                ],
+              ),
+            ),
+          ),
+          const SectionTitle('内容和在线片源'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Panel(
+              child: Column(
+                children: [
                   SwitchListTile(
                     title: const Text('隐藏 NSFW'),
                     subtitle: const Text('存在账号上，网页和其他客户端一起生效'),
@@ -153,7 +163,20 @@ class MePage extends ConsumerWidget {
                           }
                         : null,
                   ),
-
+                  SwitchListTile(
+                    title: const Text('在线片源优先直连'),
+                    subtitle: const Text('本机直接访问短剧 TV、SUB 影视、MangaDex 和包子漫画，搜索词也会发给站点。失败时改走放映台。短剧 TV 使用明文 HTTP。'),
+                    value: ref.watch(directBrowsingProvider),
+                    onChanged: (v) async {
+                      try {
+                        await ref.read(directBrowsingProvider.notifier).setEnabled(v);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                        }
+                      }
+                    },
+                  ),
                   ListTile(
                     leading: const Icon(Icons.play_circle_outline),
                     title: const Text('在线片源'),
@@ -174,6 +197,14 @@ class MePage extends ConsumerWidget {
                     leading: const Icon(Icons.dns_outlined),
                     title: Text(s?.serverName ?? ''),
                     subtitle: Text(s?.baseUrl ?? ''),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('切换', style: TextStyle(color: scheme.onSurfaceVariant)),
+                        const Icon(Icons.chevron_right),
+                      ],
+                    ),
+                    onTap: () => showAccounts(context, ref),
                   ),
                   ListTile(
                     leading: const Icon(Icons.logout),
@@ -240,4 +271,86 @@ class _Shortcut extends StatelessWidget {
       ),
     );
   }
+}
+
+class _AccentPicker extends ConsumerWidget {
+  const _AccentPicker();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final current = ref.watch(accentProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.palette_outlined, color: scheme.onSurfaceVariant),
+              const SizedBox(width: 16),
+              const Text('主题色', style: TextStyle(fontSize: 16)),
+              const Spacer(),
+              Text(current.name, style: TextStyle(color: scheme.onSurfaceVariant)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              for (final a in Accent.presets)
+                Semantics(
+                  button: true,
+                  selected: a.id == current.id,
+                  label: a.name,
+                  child: GestureDetector(
+                    onTap: () => ref.read(accentProvider.notifier).select(a),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      width: 34,
+                      height: 34,
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(color: a.id == current.id ? scheme.onSurface : Colors.transparent, width: 2),
+                      ),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(shape: BoxShape.circle, color: dark ? a.dark : a.light),
+                        child: a.id == current.id
+                            ? Icon(Icons.check_rounded, size: 16, color: dark ? Colors.black : Colors.white)
+                            : null,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
+class _AutoSkipSwitch extends ConsumerStatefulWidget {
+  const _AutoSkipSwitch({required this.account});
+  final String account;
+
+  @override
+  ConsumerState<_AutoSkipSwitch> createState() => _AutoSkipSwitchState();
+}
+
+class _AutoSkipSwitchState extends ConsumerState<_AutoSkipSwitch> {
+  late final _options = PlaybackOptions(ref.read(preferencesProvider), widget.account);
+
+  @override
+  Widget build(BuildContext context) => SwitchListTile(
+    secondary: const Icon(Icons.fast_forward_outlined),
+    title: const Text('自动跳过片头片尾'),
+    subtitle: const Text('用放映台标记的片段，所有剧集都生效。手动标记过的剧以手动标记为准'),
+    value: _options.autoSkipServer,
+    onChanged: (v) => setState(() => _options.autoSkipServer = v),
+  );
 }

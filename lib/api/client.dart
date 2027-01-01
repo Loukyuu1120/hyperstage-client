@@ -260,6 +260,15 @@ class HyperStageClient {
         'Fields': '$_fields,MediaSources,MediaStreams',
       }));
 
+  /// 片头片尾这些片段，没有时是空的（老版本服务器没有这个接口也当没有）。
+  Future<List<MediaSegment>> mediaSegments(String id) async {
+    try {
+      return MediaSegment.listOf(await getJson('/MediaSegments/$id'));
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<List<BaseItem>> similar(String id) async =>
       BaseItem.listOf(await _get('/Items/$id/Similar', {'UserId': userId, 'Limit': 12, 'Fields': _fields}));
 

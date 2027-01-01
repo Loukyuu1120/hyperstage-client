@@ -3,6 +3,7 @@ import '../state/subtitle_selection.dart';
 
 import 'dart:io';
 
+import '../state/stream_tuning.dart';
 import 'widgets/playback_host.dart';
 
 import 'dart:async';
@@ -49,7 +50,7 @@ class PlayerPage extends ConsumerStatefulWidget {
 
 class _PlayerPageState extends ConsumerState<PlayerPage> {
   final _playerNotice = PlayerNotice();
-  late final Player _player = Player(configuration: const PlayerConfiguration(title: '放映台'));
+  late final Player _player = Player(configuration: streamPlayerConfiguration);
   late final _subtitles = SubtitleSelection(_player);
   late final VideoColor _color;
   PlaybackHostState? _host;
@@ -69,12 +70,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   late String _itemId = widget.itemId;
   BaseItem? _item;
+  List<MediaSegment> _segments = const [];
   List<BaseItem> _episodes = const [];
   List<MediaSource> _sources = const [];
   MediaSource? _source;
   String _playSessionId = '';
   String? _error;
   Timer? _progressTimer;
+
+  /// 预载的下一集：提前要好条目和播放信息，服务器收到播放信息就会先去解析网盘直链，换集时能快不少。
+  ({String id, DateTime at, Future<(BaseItem, ({String playSessionId, List<MediaSource> sources}))> data})? _preload;
   bool _started = false;
   StreamSubscription<bool>? _done;
   StreamSubscription<int?>? _videoReady;
@@ -280,6 +285,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     // 115 直链绑定 User-Agent，播放器要和接口请求用同一个
     final native = _player.platform;
     if (native is NativePlayer) native.setProperty('user-agent', userAgent);
+    tuneForStreaming(_player);
     _done = _player.stream.completed.listen((d) {
       if (!d || !mounted || _opening || _source == null) return;
       if (_source!.isIso && _discDuration > Duration.zero && _position + const Duration(seconds: 8) < _discDuration) {
@@ -291,12 +297,50 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         }
         return;
       }
+      // 网断了或网盘直链过期时，mpv 也会报「放完了」。离结尾还远就当中断，从原位置重新打开
+      final total = _player.state.duration;
+      final at = _position;
+      if (total > Duration.zero && at + const Duration(seconds: 8) < total && _reconnects < 3) {
+        _reconnects++;
+        _lastReconnect = DateTime.now();
+        final reopening = _open(_source!, at, automatic: true);
+        // _open 开头会清掉提示，所以在它之后再设
+        setState(() => _notice = '播放中断了，正在从 ${_clock(at)} 接着放…');
+        reopening.whenComplete(() {
+          if (mounted && _notice?.startsWith('播放中断了') == true) setState(() => _notice = null);
+        });
+        return;
+      }
       _finish();
     });
     _load(widget.itemId, widget.startTicks);
   }
 
+  /// 中途断流后自动重连的次数；正常播放两分钟后清零，换集也清零
+  int _reconnects = 0;
+  DateTime? _lastReconnect;
+
+  static String _clock(Duration d) {
+    final h = d.inHours, m = d.inMinutes % 60, sec = d.inSeconds % 60;
+    String two(int v) => '$v'.padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
+  }
+
   int get _epIndex => _episodes.indexWhere((e) => e.id == _itemId);
+
+  /// 离结束不到 90 秒，按播放顺序预载下一集（随机、单集循环不预载）。
+  void _maybePreload() {
+    if (_preload != null || _opening || _options.order != PlayOrder.sequential) return;
+    final i = _epIndex;
+    if (i < 0 || i + 1 >= _episodes.length) return;
+    final total = _player.state.duration;
+    if (total <= Duration.zero || total - _player.state.position > const Duration(seconds: 90)) return;
+    final id = _episodes[i + 1].id;
+    Future<(BaseItem, ({String playSessionId, List<MediaSource> sources}))> data() async =>
+        (await _client.item(id), await _client.playbackInfo(id));
+    _preload = (id: id, at: DateTime.now(), data: data());
+    _preload!.data.ignore();
+  }
 
   void _finish() {
     if (_opening || _source == null) return;
@@ -326,6 +370,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   Future<void> _load(String id, int startTicks) async {
     final request = ++_request;
+    _reconnects = 0;
     final stopped = _started ? _reportStopped() : null;
     _opening = true;
     if (_player.state.playing) _player.pause();
@@ -339,8 +384,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       _error = null;
     });
     try {
-      final item = await _client.item(id);
-      final info = await _client.playbackInfo(id);
+      final pre = _preload;
+      _preload = null;
+      final (item, info) = pre != null && pre.id == id && DateTime.now().difference(pre.at) < const Duration(minutes: 5)
+          ? await pre.data.catchError((_) async => (await _client.item(id), await _client.playbackInfo(id)))
+          : (await _client.item(id), await _client.playbackInfo(id));
       if (info.sources.isEmpty) throw ApiError('这个条目没有可播放的片源');
       if (!mounted || request != _request) return;
       setState(() {
@@ -356,10 +404,16 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             })
             .catchError((_) {});
       }
+      _segments = const [];
+      _client.mediaSegments(id).then((l) {
+        if (mounted && request == _request && _itemId == id) setState(() => _segments = l);
+      });
       _options.scope = 'library.${item.seriesId ?? id}.${item.seasonId ?? item.parentIndexNumber ?? 0}';
+      final remembered = _options.version;
       final selected = id == widget.itemId && widget.sourceId != null
           ? info.sources.where((source) => source.id == widget.sourceId).firstOrNull
-          : info.sources.first;
+          : (remembered == null ? null : info.sources.where((s) => s.name == remembered).firstOrNull) ??
+                info.sources.first;
       if (selected == null) throw ApiError('所选版本已不可用');
       await _open(selected, _options.start(Duration(microseconds: startTicks ~/ 10), _discDuration));
     } catch (e) {
@@ -548,6 +602,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     unawaited(_client.reportStart(_body(start)).catchError((_) {}));
     _progressTimer?.cancel();
     _progressTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _maybePreload();
+      final last = _lastReconnect;
+      if (last != null && DateTime.now().difference(last) > const Duration(minutes: 2) && _player.state.playing) {
+        _reconnects = 0;
+        _lastReconnect = null;
+      }
       _client.reportProgress(_body(_position)).catchError((_) {});
     });
   }
@@ -640,6 +700,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               options: _options,
               subtitles: _subtitles,
               onFinish: _finish,
+              segments: _segments,
+              castUrl: _source == null || _source!.isIso
+                  ? null
+                  : () => _client.streamUrl(_itemId, _source!, _playSessionId),
               canSkip: () => mounted && _started && !_opening && _source != null,
               color: _color,
               disc: _source?.isIso == true,
@@ -681,6 +745,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                           ),
                     ],
               title: title,
+              explicitAudio:
+                  widget.audioOrdinal != null &&
+                  _itemId == widget.itemId &&
+                  _source?.id == (widget.sourceId ?? _sources.firstOrNull?.id),
               cover: widget.cover,
               logo: it?.imageTags['Logo'] == null
                   ? null
@@ -734,11 +802,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                   ),
                 ],
                 for (final s in _sources)
-                  PlayerMenuItem(
-                    s.name.isEmpty ? (s.container ?? s.id) : s.name,
-                    s.id == _source?.id,
-                    () => _open(s, _position),
-                  ),
+                  PlayerMenuItem(s.name.isEmpty ? (s.container ?? s.id) : s.name, s.id == _source?.id, () {
+                    // 记住手动选的版本，这部剧下一集默认也用它
+                    if (s.name.isNotEmpty) _options.version = s.name;
+                    _open(s, _position);
+                  }),
               ],
               overlay: _error != null
                   ? _ErrorBanner(_error!, retry: _source?.isIso == true ? _retryDisc : null)
