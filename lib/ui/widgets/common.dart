@@ -523,12 +523,32 @@ class AsyncBody<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return value.when(
-      data: builder,
-      loading: () => const LoadingSkeleton(),
-      error: (e, _) => Center(
-        child: SingleChildScrollView(child: ErrorPanel('$e', onRetry: onRetry)),
+    // 骨架、内容、出错之间交叉淡入，内容出来时还会从下面轻轻浮上来一点
+    final (key, child) = value.when(
+      data: (d) => ('data', builder(d)),
+      loading: () => ('loading', const LoadingSkeleton()),
+      error: (e, _) => (
+        'error',
+        Center(
+          child: SingleChildScrollView(child: ErrorPanel('$e', onRetry: onRetry)),
+        ),
       ),
+    );
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 320),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeIn,
+      layoutBuilder: (current, previous) => Stack(alignment: Alignment.topCenter, children: [...previous, ?current]),
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: (child.key as ValueKey?)?.value == 'data'
+            ? SlideTransition(
+                position: Tween(begin: const Offset(0, .025), end: Offset.zero).animate(animation),
+                child: child,
+              )
+            : child,
+      ),
+      child: KeyedSubtree(key: ValueKey(key), child: child),
     );
   }
 }

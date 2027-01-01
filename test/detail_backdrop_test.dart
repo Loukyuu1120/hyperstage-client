@@ -27,6 +27,7 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle(); // 等进场的封面推镜动画走完
     final cover = find.byKey(art);
     final original = tester.getRect(cover);
     final title = tester.getTopLeft(find.text('片名'));
