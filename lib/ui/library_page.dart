@@ -7,7 +7,13 @@ import '../state/session.dart';
 import 'widgets/common.dart';
 import 'widgets/glass.dart';
 
-/// 媒体库列表。
+/// 每个媒体库里有多少部，卡片角上显示。
+final _libraryCountProvider = FutureProvider.autoDispose.family<int, String>((ref, id) async {
+  final page = await requireClient(ref).items(parentId: id, includeTypes: 'Movie,Series,BoxSet,Video', limit: 1);
+  return page.total;
+});
+
+/// 媒体库列表：上面几个快捷入口，下面两列的媒体库卡片。
 class ViewsPage extends ConsumerWidget {
   const ViewsPage({super.key});
 
@@ -16,15 +22,90 @@ class ViewsPage extends ConsumerWidget {
     final views = ref.watch(viewsProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('媒体库')),
-      body: AsyncBody(
-        value: views,
-        onRetry: () => ref.invalidate(viewsProvider),
-        builder: (list) => ListView.separated(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, navInset(context)),
-          itemCount: list.length,
-          separatorBuilder: (_, _) => const SizedBox(height: 12),
-          itemBuilder: (_, i) => _ViewTile(list[i]),
+      body: RefreshIndicator(
+        onRefresh: () => ref.refresh(viewsProvider.future),
+        child: AsyncBody(
+          value: views,
+          onRetry: () => ref.invalidate(viewsProvider),
+          builder: (list) => CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              const SliverToBoxAdapter(child: _QuickEntries()),
+              if (list.isEmpty)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: EmptyPanel(Icons.video_library_outlined, '还没有你能看的媒体库'),
+                )
+              else
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, navInset(context)),
+                  sliver: SliverGrid.builder(
+                    gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                      maxCrossAxisExtent: 260,
+                      childAspectRatio: 16 / 10,
+                      crossAxisSpacing: 12,
+                      mainAxisSpacing: 12,
+                    ),
+                    itemCount: list.length,
+                    itemBuilder: (_, i) => _ViewTile(list[i]),
+                  ),
+                ),
+            ],
+          ),
         ),
+      ),
+    );
+  }
+}
+
+class _QuickEntries extends StatelessWidget {
+  const _QuickEntries();
+
+  @override
+  Widget build(BuildContext context) {
+    const entries = [
+      (Icons.favorite_rounded, '收藏', '/favorites', Color(0xFFFF5A7A)),
+      (Icons.history_rounded, '观看记录', '/history', Color(0xFF7C64F6)),
+      (Icons.category_rounded, '分类', '/categories', Color(0xFF20B29A)),
+      (Icons.download_rounded, '下载', '/downloads', Color(0xFFF0A33A)),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Row(
+        children: [
+          for (final (icon, label, path, color) in entries)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Material(
+                  color: Theme.of(context).colorScheme.surfaceContainer,
+                  borderRadius: BorderRadius.circular(16),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(16),
+                    onTap: () => path == '/favorites' || path == '/categories' ? context.go(path) : context.push(path),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: Column(
+                        children: [
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(icon, color: color, size: 22),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(label, style: const TextStyle(fontSize: 12.5)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -34,33 +115,64 @@ class _ViewTile extends ConsumerWidget {
   const _ViewTile(this.view);
   final BaseItem view;
 
+  IconData get _icon => switch (view.collectionType) {
+        'movies' => Icons.movie_rounded,
+        'tvshows' => Icons.live_tv_rounded,
+        'music' => Icons.music_note_rounded,
+        'photos' => Icons.photo_library_rounded,
+        'boxsets' => Icons.collections_bookmark_rounded,
+        _ => Icons.video_library_rounded,
+      };
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final c = ref.watch(clientProvider);
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: () => openItem(context, view),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: AspectRatio(
-          aspectRatio: 16 / 7,
+    final count = ref.watch(_libraryCountProvider(view.id)).value;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => openItem(context, view),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(16),
           child: Stack(
             fit: StackFit.expand,
             children: [
-              NetImage(c?.posterFor(view, maxWidth: 800), placeholderIcon: Icons.video_library_outlined),
+              NetImage(c?.posterFor(view, maxWidth: 640), placeholderIcon: _icon, fallbackTitle: ''),
               const DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [Colors.transparent, Colors.black54],
+                    colors: [Color(0x14000000), Color(0xCC000000)],
                   ),
                 ),
               ),
               Positioned(
-                left: 16,
+                left: 12,
+                top: 10,
+                child: Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(color: Colors.black38, borderRadius: BorderRadius.circular(10)),
+                  child: Icon(_icon, size: 16, color: Colors.white),
+                ),
+              ),
+              Positioned(
+                left: 14,
+                right: 14,
                 bottom: 12,
-                child: Text(view.name, style: Theme.of(context).textTheme.titleLarge?.copyWith(color: Colors.white)),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(view.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: Colors.white)),
+                    if (count != null)
+                      Text('$count 部', style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                  ],
+                ),
               ),
             ],
           ),

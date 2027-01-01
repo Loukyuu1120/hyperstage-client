@@ -246,25 +246,22 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
             SliverFillRemaining(
               hasScrollBody: false,
               child: Center(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text('「${src.name}」没打开：$_error', textAlign: TextAlign.center),
-                  if (_error!.contains('网站拒绝了访问')) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      '是这个片源的网站拒绝了放映台服务器的访问，网页端打开也一样。可以在控制台的片源插件里打开「走系统代理」再试，或者过一阵再看。',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  FilledButton.tonal(onPressed: _reload, child: const Text('重试')),
-                ]),
+                child: ErrorPanel(
+                  '「${src.name}」没打开：$_error',
+                  hint: _error!.contains('网站拒绝了访问')
+                      ? '是这个片源的网站拒绝了访问，网页端打开也一样。可以在控制台的片源插件里打开「走系统代理」再试，或者过一阵再看。'
+                      : null,
+                  onRetry: _reload,
+                ),
               ),
             )
           else if (_items.isEmpty && !_loading)
             SliverFillRemaining(
               hasScrollBody: false,
-              child: Center(child: Text(_search != null ? '没搜到，换个名字或换个片源试试' : '这里没有内容')),
+              child: Center(
+                child: EmptyPanel(_search != null ? Icons.search_off_rounded : Icons.inbox_outlined,
+                    _search != null ? '没搜到，换个名字或换个片源试试' : '这里没有内容'),
+              ),
             )
           else
             SliverPadding(

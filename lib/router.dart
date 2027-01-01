@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'state/session.dart';
 import 'ui/connect_page.dart';
 import 'ui/detail_page.dart';
+import 'ui/download_page.dart';
 import 'ui/home_page.dart';
 import 'ui/library_page.dart';
 import 'ui/me_page.dart';
@@ -47,6 +48,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         ],
       ),
       GoRoute(path: '/views', builder: (_, _) => const ViewsPage()),
+      GoRoute(path: '/downloads', builder: (_, _) => const DownloadPage()),
       GoRoute(path: '/search', builder: (_, _) => const SearchPage()),
       GoRoute(path: '/history', builder: (_, _) => const CollectionPage(history: true)),
       GoRoute(

@@ -407,20 +407,55 @@ class AsyncBody<T> extends StatelessWidget {
     return value.when(
       data: builder,
       loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('$e', textAlign: TextAlign.center),
-              if (onRetry != null) ...[
-                const SizedBox(height: 12),
-                FilledButton.tonal(onPressed: onRetry, child: const Text('重试')),
-              ],
-            ],
+      error: (e, _) => Center(child: SingleChildScrollView(child: ErrorPanel('$e', onRetry: onRetry))),
+    );
+  }
+}
+
+/// 出错时的面板：图标按原因换（连不上、登录失效、其他），下面是原因和重试。
+class ErrorPanel extends StatelessWidget {
+  const ErrorPanel(this.message, {super.key, this.onRetry, this.hint});
+  final String message;
+  final String? hint;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final offline = RegExp('连不上|超时|网络|timeout|connection', caseSensitive: false).hasMatch(message);
+    final auth = message.contains('登录');
+    final icon = offline ? Icons.wifi_off_rounded : auth ? Icons.lock_clock_rounded : Icons.cloud_off_rounded;
+    final title = offline ? '连不上服务器' : auth ? '需要重新登录' : '没加载出来';
+    return Container(
+      margin: const EdgeInsets.all(16),
+      constraints: const BoxConstraints(maxWidth: 420),
+      padding: const EdgeInsets.fromLTRB(22, 30, 22, 24),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(color: const Color(0x26FF5A4E), borderRadius: BorderRadius.circular(16)),
+            child: Icon(icon, size: 28, color: const Color(0xFFFF7A70)),
           ),
-        ),
+          const SizedBox(height: 14),
+          Text(title, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          Text(message, textAlign: TextAlign.center, style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5)),
+          if (hint != null) ...[
+            const SizedBox(height: 8),
+            Text(hint!, textAlign: TextAlign.center, style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12.5, height: 1.5)),
+          ],
+          if (onRetry != null) ...[
+            const SizedBox(height: 18),
+            FilledButton.tonalIcon(onPressed: onRetry, icon: const Icon(Icons.refresh_rounded, size: 18), label: const Text('重试')),
+          ],
+        ],
       ),
     );
   }
