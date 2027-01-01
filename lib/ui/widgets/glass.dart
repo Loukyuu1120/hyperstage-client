@@ -44,67 +44,194 @@ class GlassNavItem {
   final String label;
 }
 
-/// 浮在页面上的毛玻璃底栏，选中的那一项有一块亮一点的底。
-class GlassNavBar extends StatelessWidget {
+class GlassNavBar extends StatefulWidget {
   const GlassNavBar({super.key, required this.items, required this.index, required this.onTap});
   final List<GlassNavItem> items;
   final int index;
   final ValueChanged<int> onTap;
-
   static const height = 64.0;
+
+  @override
+  State<GlassNavBar> createState() => _GlassNavBarState();
+}
+
+class _GlassNavBarState extends State<GlassNavBar> with SingleTickerProviderStateMixin {
+  late final _motion = AnimationController(vsync: this, value: 1, duration: const Duration(milliseconds: 460));
+  late double _from = widget.index.toDouble();
+  late double _to = widget.index.toDouble();
+  double? _drag;
+  double _initialLift = 0;
+
+  double get _position => _drag ?? _from + (_to - _from) * Curves.easeOutBack.transform(_motion.value);
+  double get _lift {
+    if (_drag != null) return 1;
+    final t = _motion.value;
+    return t < .26
+        ? _initialLift + (1 - _initialLift) * Curves.easeOut.transform(t / .26)
+        : 1 - Curves.easeInOut.transform((t - .26) / .74);
+  }
+
+  void _move(int index) {
+    final start = _position;
+    _initialLift = _lift;
+    _drag = null;
+    _from = start;
+    _to = index.toDouble();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _motion.value = 1;
+    } else {
+      _motion.forward(from: 0);
+    }
+  }
+
+  @override
+  void didUpdateWidget(GlassNavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index && _to != widget.index) _move(widget.index);
+  }
+
+  @override
+  void dispose() {
+    _motion.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    final items = widget.items;
     return SafeArea(
       top: false,
       minimum: const EdgeInsets.only(bottom: 8),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Glass(
-          radius: height / 2,
-          padding: const EdgeInsets.all(5),
-          child: SizedBox(
-            height: height - 10,
-            child: Row(
-              children: [
-                for (var i = 0; i < items.length; i++)
-                  Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => onTap(i),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOut,
-                        decoration: BoxDecoration(
-                          color: i == index ? scheme.onSurface.withValues(alpha: 0.09) : Colors.transparent,
-                          borderRadius: BorderRadius.circular((height - 10) / 2),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              i == index ? items[i].selectedIcon : items[i].icon,
-                              size: 24,
-                              color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              items[i].label,
-                              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.25),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: i == index ? FontWeight.w600 : FontWeight.w400,
-                                color: i == index ? scheme.onSurface : scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
+        child: SizedBox(
+          height: GlassNavBar.height,
+          child: LayoutBuilder(
+            builder: (_, constraints) {
+              final width = constraints.maxWidth - 10;
+              final step = width / items.length;
+              double slot(double x) => ((rtl ? width - x : x) / step - .5).clamp(0, items.length - 1.0);
+              return AnimatedBuilder(
+                animation: _motion,
+                builder: (_, _) {
+                  final position = reduced ? widget.index.toDouble() : _position;
+                  final lift = reduced ? 0.0 : _lift;
+                  final active = _drag?.round() ?? widget.index;
+                  final stretch = (_to - position).abs().clamp(0.0, 1.0);
+                  final rest = scheme.onSurface.withValues(alpha: .09);
+                  final lensWidth = step * (1 + lift * (.27 + .32 * stretch));
+                  final start = ((position + .5) * step - lensWidth / 2).clamp(
+                    -9.0,
+                    (width - lensWidth + 9).clamp(-9.0, double.infinity),
+                  );
+                  return Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Positioned.fill(
+                        child: Transform.scale(
+                          scaleX: 1 + .025 * lift,
+                          child: const Glass(radius: 32, child: SizedBox.expand()),
                         ),
                       ),
-                    ),
-                  ),
-              ],
-            ),
+                      PositionedDirectional(
+                        start: start + 5,
+                        width: lensWidth,
+                        top: 5 - 5 * lift,
+                        bottom: 5 - 5 * lift,
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(40),
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [
+                                  Color.lerp(rest, Colors.white.withValues(alpha: .46), lift)!,
+                                  Color.lerp(rest, scheme.surface.withValues(alpha: .08), lift)!,
+                                  Color.lerp(rest, scheme.primary.withValues(alpha: .06), lift)!,
+                                  Color.lerp(rest, Colors.white.withValues(alpha: .32), lift)!,
+                                ],
+                                stops: const [0, .26, .78, 1],
+                              ),
+                              border: Border.all(color: Colors.white.withValues(alpha: .72 * lift), width: 1.1),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: .17 * lift),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 4),
+                                ),
+                                BoxShadow(color: scheme.surface.withValues(alpha: .74 * lift), blurRadius: 2),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned.fill(
+                        left: 5,
+                        right: 5,
+                        child: GestureDetector(
+                          onHorizontalDragUpdate: (e) => setState(() => _drag = slot(e.localPosition.dx)),
+                          onHorizontalDragCancel: () {
+                            if (_drag != null) _move(widget.index);
+                          },
+                          onHorizontalDragEnd: (_) {
+                            final next = _drag?.round() ?? widget.index;
+                            _move(next);
+                            if (next != widget.index) widget.onTap(next);
+                          },
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (var i = 0; i < items.length; i++)
+                                Expanded(
+                                  child: Semantics(
+                                    button: true,
+                                    selected: active == i,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {
+                                        _move(i);
+                                        widget.onTap(i);
+                                      },
+                                      child: Transform.scale(
+                                        scale: 1 + lift * .17 * (1 - (position - i).abs()).clamp(0.0, 1.0),
+                                        transformHitTests: false,
+                                        child: Column(
+                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              active == i ? items[i].selectedIcon : items[i].icon,
+                                              size: 24,
+                                              color: active == i ? scheme.primary : scheme.onSurfaceVariant,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              items[i].label,
+                                              textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.25),
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: active == i ? FontWeight.w600 : FontWeight.w400,
+                                                color: active == i ? scheme.primary : scheme.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              );
+            },
           ),
         ),
       ),

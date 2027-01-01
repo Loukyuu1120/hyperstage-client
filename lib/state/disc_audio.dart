@@ -53,3 +53,36 @@ AudioTrack? discCoreAudio(List<AudioTrack> tracks, String selected, {bool recove
       .firstOrNull;
   return same ?? (recovery ? alternatives.firstOrNull : null);
 }
+
+/// Output metadata can remain valid when audio timestamps stop advancing.
+class DiscAudioMonitor {
+  double? _pts;
+  Duration? _position;
+  String? _track;
+  int _failures = 0;
+
+  void reset() {
+    _pts = null;
+    _position = null;
+    _track = null;
+    _failures = 0;
+  }
+
+  bool needsRecovery(Map<String, String> props, Duration position) {
+    final id = props['aid'];
+    final elapsed = position - (_position ?? position);
+    if (id != _track || elapsed.isNegative || elapsed > const Duration(seconds: 9)) reset();
+    final pts = double.tryParse(props['audio-pts'] ?? '');
+    final current = pts != null && pts.isFinite ? pts : null;
+    final frozen =
+        _pts != null && elapsed >= const Duration(seconds: 1) && (current == null || (current - _pts!).abs() < 0.05);
+    _position = position;
+    _track = id;
+    _pts = current ?? _pts;
+    if (id == 'no' || (discHasAudioOutput(props) && !frozen)) {
+      _failures = 0;
+      return false;
+    }
+    return ++_failures >= 2;
+  }
+}

@@ -134,6 +134,27 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
   private var observer: NSObjectProtocol?
   private var generation = 0
   private let pending = DispatchSemaphore(value: 1)
+  // The frame notification runs on the renderer thread, AVKit callbacks on main.
+  private let frameLock = NSLock()
+  private var liveFrames = false
+  private var nextPreview: TimeInterval = 0
+
+  private func setLiveFrames(_ live: Bool) {
+    frameLock.lock()
+    liveFrames = live
+    nextPreview = 0
+    frameLock.unlock()
+  }
+
+  private func wantsFrame() -> Bool {
+    frameLock.lock()
+    defer { frameLock.unlock() }
+    if liveFrames { return true }
+    let now = ProcessInfo.processInfo.systemUptime
+    guard now >= nextPreview else { return false }
+    nextPreview = now + 0.5
+    return true
+  }
 
   init(_ messenger: FlutterBinaryMessenger, levels: StageLevels) {
     self.levels = levels
@@ -176,6 +197,7 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
   private func completeStart(_ success: Bool) {
     let reply = startReply
     startReply = nil
+    setLiveFrames(success)
     starting = false
     reply?(success)
   }
@@ -192,6 +214,7 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
     }
     if !starting, let pip = controller, pip.isPictureInPicturePossible {
       starting = true
+      setLiveFrames(true)
       pip.startPictureInPicture()
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
@@ -232,7 +255,7 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
     let token = generation
     observer = NotificationCenter.default.addObserver(forName: Notification.Name("StageRenderedFrame"),
       object: nil, queue: nil) { [weak self] note in
-        guard let self = self, let object = note.object, self.pending.wait(timeout: .now()) == .success else { return }
+        guard let self = self, let object = note.object, self.wantsFrame(), self.pending.wait(timeout: .now()) == .success else { return }
         let input = object as! CVPixelBuffer
         // TextureSW already holds a write lock. Only lock the new GPU path for CPU reads.
         let gpu = note.userInfo?["gpu"] as? Bool == true
@@ -313,6 +336,7 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
 
   func pictureInPictureControllerWillStartPictureInPicture(_ pip: AVPictureInPictureController) {
     starting = true
+    setLiveFrames(true)
   }
   func pictureInPictureControllerDidStartPictureInPicture(_ pip: AVPictureInPictureController) {
     guard pip === controller else { return }
@@ -333,6 +357,8 @@ private final class StagePiP: NSObject, AVPictureInPictureControllerDelegate, AV
     completionHandler(true)
   }
   func pictureInPictureControllerDidStopPictureInPicture(_ pip: AVPictureInPictureController) {
+    guard pip === controller else { return }
+    setLiveFrames(false)
     channel.invokeMethod("changed", arguments: false)
     if !restoring && UIApplication.shared.applicationState != .active { channel.invokeMethod("play", arguments: false) }
     restoring = false

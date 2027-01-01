@@ -20,8 +20,10 @@ class NetImage extends ConsumerStatefulWidget {
     this.placeholderIcon = Icons.movie_outlined,
     this.fallbackTitle,
     this.hideOnError = false,
+    this.fallback,
   });
   final bool hideOnError;
+  final Widget? fallback;
   final String? url;
   final BoxFit fit;
   final IconData placeholderIcon;
@@ -41,6 +43,7 @@ class _NetImageState extends ConsumerState<NetImage> {
   }
 
   Widget _placeholder(BuildContext context, {bool failed = false}) {
+    if (failed && widget.fallback != null) return widget.fallback!;
     if (widget.hideOnError) return const SizedBox.shrink();
     final t = widget.fallbackTitle;
     final hue = ((t ?? widget.url ?? '').hashCode % 360).abs().toDouble();
@@ -319,14 +322,21 @@ class PosterCard extends ConsumerWidget {
   }
 }
 
-void playItem(BuildContext context, BaseItem item, {int? start}) {
+void playItem(BuildContext context, BaseItem item, {int? start, int? audioOrdinal, String? sourceId, String? cover}) {
   final ticks = start ?? (item.played ? 0 : item.positionTicks);
   final host = PlaybackHost.of(context);
   if (host != null) {
-    host.open(PlayerPage(itemId: item.id, startTicks: ticks));
+    host.open(
+      PlayerPage(itemId: item.id, startTicks: ticks, audioOrdinal: audioOrdinal, sourceId: sourceId, cover: cover),
+    );
     return;
   }
-  context.push('/play/${item.id}?start=$ticks');
+  context.push(
+    Uri(
+      path: '/play/${item.id}',
+      queryParameters: {'start': '$ticks', 'source': ?sourceId, if (audioOrdinal != null) 'audio': '$audioOrdinal'},
+    ).toString(),
+  );
 }
 
 class ItemRow extends StatelessWidget {

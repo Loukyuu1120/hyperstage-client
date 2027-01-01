@@ -5,7 +5,8 @@ import 'glass.dart';
 
 /// 顶边跟随视口，底边跟随正文。封面按可见高度重新裁切，片名独立滚动。
 class DetailBackdrop extends StatelessWidget {
-  const DetailBackdrop({super.key, required this.image, this.foreground});
+  const DetailBackdrop({super.key, required this.image, this.foreground, this.portrait = false});
+  final bool portrait;
   final Widget image;
   final Widget? foreground;
 
@@ -14,7 +15,9 @@ class DetailBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final height = (size.width * 1.06).clamp(280.0, size.height.clamp(280.0, 500.0));
+    final height = portrait
+        ? (size.width * 1.43).clamp(240.0, (size.height * .59).clamp(240.0, 760.0))
+        : (size.width * 1.06).clamp(280.0, size.height.clamp(280.0, 500.0));
     final scroll = Scrollable.of(context).position;
     final surface = Theme.of(context).scaffoldBackgroundColor;
     final reduced = MediaQuery.disableAnimationsOf(context);
@@ -42,7 +45,7 @@ class DetailBackdrop extends StatelessWidget {
                   left: 0,
                   right: 0,
                   bottom: 0,
-                  height: 110,
+                  height: portrait ? height * .53 : 110,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -54,7 +57,7 @@ class DetailBackdrop extends StatelessWidget {
                           surface.withValues(alpha: .9),
                           surface,
                         ],
-                        stops: const [0, .32, .78, 1],
+                        stops: portrait ? const [0, .42, .92, 1] : const [0, .32, .78, 1],
                       ),
                     ),
                   ),

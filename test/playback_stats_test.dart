@@ -23,6 +23,20 @@ void main() {
     expect(info.details, contains('50.2 Mbps'));
     expect(info.speed, '2.7 MB/s');
   });
+  test('缺少旧版编码字段时仍显示实际硬解和缓存丢帧，未知解码器不猜软解', () {
+    final data = {
+      'current-tracks/video/codec': 'hevc',
+      'hwdec-current': 'videotoolbox-copy',
+      'demuxer-cache-duration': '4.35',
+      'frame-drop-count': '9',
+      'audio-out-params/channel-count': '2',
+    };
+    expect(playbackStats(data, signal).marks, containsAll(['HW', 'HEVC']));
+    expect(pipelineDetails(data), contains('渲染丢帧 9'));
+    expect(pipelineDetails(data), contains('输出 2 声道'));
+    data.remove('hwdec-current');
+    expect(playbackStats(data, signal).marks, isNot(contains('SW')));
+  });
   test('未知信号不猜测 SDR，跳转限制在片长以内', () {
     expect(playbackStats({}, (transfer: '', matrix: '', primaries: '', profile: 0)).marks, isEmpty);
     const d = Duration(seconds: 90);

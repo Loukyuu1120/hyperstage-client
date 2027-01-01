@@ -22,7 +22,7 @@ class DisplayStage extends HyperStageClient {
     'UserData': {'UnplayedItemCount': 8},
     'Overview': '在群山与海岸之间，记录四季的变化。',
     'People': [
-      {'Name': '林青', 'Role': '旁白'},
+      {'Id': 'actor1', 'Name': '林青', 'Role': '旁白'},
     ],
     'Studios': [
       {'Name': '影像工作室'},
@@ -42,6 +42,8 @@ class DisplayStage extends HyperStageClient {
       'UserData': {'Played': i < 4, if (i == 4) 'PlaybackPositionTicks': 4000000000},
       'MediaStreams': [
         {'Type': 'Video', 'Codec': 'hevc', 'Width': 1920, 'Height': 1080},
+        {'Type': 'Audio', 'Index': 2, 'Language': 'jpn', 'IsDefault': true},
+        {'Type': 'Audio', 'Index': 4, 'Language': 'zh'},
       ],
     }),
   );
@@ -53,7 +55,7 @@ class DisplayStage extends HyperStageClient {
       'Type': 'CollectionFolder',
     }),
   );
-  String? lastTag;
+  String? lastTag, lastPerson;
   final terms = <String>[];
 
   @override
@@ -115,10 +117,12 @@ class DisplayStage extends HyperStageClient {
     String? filters,
     String? searchTerm,
     String? studioId,
+    ({String id, String name})? person,
     String? genreId,
     String? tagId,
   }) async {
     lastTag = tagId;
+    lastPerson = person?.id;
     if (searchTerm != null) terms.add(searchTerm);
     if (filters == 'IsFavorite') return (items: <BaseItem>[], total: 0);
     return (items: List.filled(searchTerm == null ? 12 : 1, show), total: searchTerm == null ? 12 : 1);
@@ -279,7 +283,7 @@ void main() {
   });
 
   testWidgets('剧集详情选集编号与横向卡片同步', (tester) async {
-    await start(tester, const Size(390, 844));
+    final stage = await start(tester, const Size(390, 844));
     await tap(tester, find.byTooltip('搜索'));
     await tap(tester, find.text('山海之间'));
     expect(find.text('第 1 季'), findsOneWidget);
@@ -294,6 +298,18 @@ void main() {
     await tester.drag(find.byType(ListView).first, const Offset(0, -450));
     await tester.pumpAndSettle();
     expect(find.text('演职人员'), findsOneWidget);
+    await tester.drag(find.byType(ListView).first, const Offset(0, -650));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('zh'));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('zh'));
+    final card = find.ancestor(of: find.text('zh'), matching: find.byType(GestureDetector)).first;
+    expect(find.descendant(of: card, matching: find.byIcon(Icons.check_circle_rounded)), findsOneWidget);
+    await tester.ensureVisible(find.text('林青'));
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('林青'));
+    expect(find.text('林青的作品'), findsOneWidget);
+    expect(stage.lastPerson, 'actor1');
     expect(tester.takeException(), isNull);
   });
 

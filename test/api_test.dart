@@ -155,6 +155,12 @@ void main() {
       expect(q['StartIndex'], '60');
       expect(q['Filters'], 'IsUnplayed');
       expect(q['Recursive'], 'true');
+      await c.items(person: (id: 'actor1', name: '林青'));
+      expect(seen.last.uri.queryParameters['PersonIds'], 'actor1');
+      expect(seen.last.uri.queryParameters.containsKey('Person'), isFalse);
+      await c.items(person: (id: '', name: '林青'));
+      expect(seen.last.uri.queryParameters['Person'], '林青');
+      expect(seen.last.uri.queryParameters.containsKey('PersonIds'), isFalse);
     });
 
     test('播放地址走 /Videos/{id}/stream 直链，外挂字幕补成完整地址', () async {

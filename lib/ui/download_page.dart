@@ -1,3 +1,5 @@
+import '../state/subtitle_selection.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -107,16 +109,20 @@ class _LocalVideo extends StatefulWidget {
 
 class _LocalVideoState extends State<_LocalVideo> {
   final player = Player();
+  late final subtitles = SubtitleSelection(player);
   late final VideoController controller;
   @override
   void initState() {
     super.initState();
     controller = VideoController(player);
-    player.open(Media(widget.task.file.uri.toString()));
+    player.open(Media(widget.task.file.uri.toString())).then((_) {
+      if (mounted) subtitles.watch();
+    });
   }
 
   @override
   void dispose() {
+    subtitles.reset();
     player.dispose();
     super.dispose();
   }

@@ -1,3 +1,6 @@
+import 'widgets/resource_cards.dart';
+import '../state/subtitle_selection.dart';
+
 import 'dart:io';
 
 import 'widgets/playback_host.dart';
@@ -19,13 +22,23 @@ import '../state/playback_options.dart';
 import '../state/disc_audio.dart';
 import '../state/disc_progress.dart';
 import '../state/video_color.dart';
+import 'widgets/player_notice.dart';
 import 'widgets/stage_player.dart';
 import 'widgets/common.dart';
 import 'widgets/episode_panel.dart';
 
 /// 媒体库的播放页。放映台不转码，原文件直接交给 libmpv 解，HEVC、DTS、TrueHD、MKV 都能放。
 class PlayerPage extends ConsumerStatefulWidget {
-  const PlayerPage({super.key, required this.itemId, this.startTicks = 0, this.sourceId});
+  const PlayerPage({
+    super.key,
+    required this.itemId,
+    this.startTicks = 0,
+    this.sourceId,
+    this.audioOrdinal,
+    this.cover,
+  });
+  final String? cover;
+  final int? audioOrdinal;
   final String itemId;
   final String? sourceId;
   final int startTicks;
@@ -35,7 +48,9 @@ class PlayerPage extends ConsumerStatefulWidget {
 }
 
 class _PlayerPageState extends ConsumerState<PlayerPage> {
+  final _playerNotice = PlayerNotice();
   late final Player _player = Player(configuration: const PlayerConfiguration(title: '放映台'));
+  late final _subtitles = SubtitleSelection(_player);
   late final VideoColor _color;
   PlaybackHostState? _host;
   late final _options = PlaybackOptions(
@@ -63,6 +78,34 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   bool _started = false;
   StreamSubscription<bool>? _done;
   StreamSubscription<int?>? _videoReady;
+  StreamSubscription<Tracks>? _audioReady;
+  Timer? _audioTimeout;
+
+  void _selectInitialAudio(int ordinal, int request) {
+    void apply(Tracks tracks) {
+      if (!mounted || request != _request || _audioReady == null) return;
+      final track = tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').elementAtOrNull(ordinal);
+      if (track == null) return;
+      _audioReady?.cancel();
+      _audioReady = null;
+      _audioTimeout?.cancel();
+      unawaited(
+        _player.setAudioTrack(track).catchError((_) {
+          if (mounted && request == _request) _playerNotice.show('音轨切换失败，请在播放页重新选择');
+        }),
+      );
+    }
+
+    _audioTimeout = Timer(const Duration(seconds: 10), () {
+      if (!mounted || request != _request) return;
+      _audioReady?.cancel();
+      _audioReady = null;
+      _playerNotice.show('未找到所选音轨，已保留播放器当前音轨');
+    });
+    _audioReady = _player.stream.tracks.listen(apply);
+    apply(_player.state.tracks);
+  }
+
   IsoStream? _disc;
   String? _discReport;
   String? _discDiagnostics() => _disc?.diagnostics ?? _discReport;
@@ -72,8 +115,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   Map<String, dynamic>? _iso;
   int? _audioId;
+  int? _burned;
+  bool _discSubsOff = false;
+  List<Map> get _discSubs => (_iso?['Subtitles'] as List? ?? const []).whereType<Map>().toList();
+
   bool _keepHevc = true;
   Timer? _audioCheck;
+  final _soundMonitor = DiscAudioMonitor();
+  final _discOptions = <String, String>{};
   String? _previousChannels;
   final _triedAudio = <int>{};
   bool _triedCore = false;
@@ -101,14 +150,22 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   Future<void> _discSound(int request, MediaSource src) async {
     final native = _player.platform;
     if (native is! NativePlayer || !mounted || request != _request) return;
-    if (!_player.state.playing || _player.state.buffering) {
+    if (!_player.state.playing || _player.state.buffering || _player.state.completed) {
+      _audioReady?.cancel();
+      _audioReady = null;
+      _audioTimeout?.cancel();
+      _soundMonitor.reset();
       _audioCheck = Timer(const Duration(seconds: 2), () => _discSound(request, src));
       return;
     }
     const keys = ['current-ao', 'audio-out-params/channel-count', 'audio-out-params/samplerate', 'audio-pts', 'aid'];
     final values = await Future.wait([for (final key in keys) native.getProperty(key).catchError((_) => '')]);
     if (!mounted || request != _request) return;
-    if (discHasAudioOutput(Map.fromIterables(keys, values))) return;
+    if (!_soundMonitor.needsRecovery(Map.fromIterables(keys, values), _position)) {
+      _audioCheck = Timer(const Duration(seconds: 3), () => _discSound(request, src));
+      return;
+    }
+    _soundMonitor.reset();
     final from = _position;
     if (_disc != null) {
       final core = discCoreAudio(_player.state.tracks.audio, values.last, recovery: true);
@@ -123,8 +180,8 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
           if (!mounted || request != _request) return;
         }
       }
-      _recordDisc('无有效音频输出');
-      await _open(src, from, relay: true, keepHevc: !_color.signal.hdr);
+      _recordDisc('音频输出中断');
+      await _open(src, from, relay: true, keepHevc: true);
       return;
     }
     if (_audioId != null) _triedAudio.add(_audioId!);
@@ -132,13 +189,38 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     if (next != null && _triedAudio.length < 3) {
       await _open(src, from, relay: true, audio: next, automatic: true);
     } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('未检测到音频输出，请在音轨菜单切换原盘音轨')));
+      _playerNotice.show('未检测到声音，请尝试切换音轨');
     }
   }
 
   Future<void> _setDiscAudio(bool disc) async {
     final native = _player.platform;
     if (native is! NativePlayer) return;
+    // 100 Mbps video alone consumes the default 32 MiB in under three seconds.
+    const options = {
+      'demuxer-max-bytes': '100663296',
+      'demuxer-max-back-bytes': '8388608',
+      'cache': 'yes',
+      'cache-on-disk': 'no',
+      'cache-pause': 'yes',
+      'cache-pause-wait': '2',
+      'audio-buffer': '0.4',
+    };
+    for (final entry in options.entries) {
+      try {
+        if (disc) {
+          final before = await native.getProperty(entry.key);
+          if (before.isEmpty) continue;
+          _discOptions.putIfAbsent(entry.key, () => before);
+          await native.setProperty(entry.key, entry.value);
+        } else {
+          final restore = _discOptions.remove(entry.key);
+          if (restore != null) await native.setProperty(entry.key, restore);
+        }
+      } catch (_) {
+        /* Some backends do not expose these options. */
+      }
+    }
     if (disc) {
       _previousChannels ??= await native.getProperty('audio-channels');
       await native.setProperty('audio-channels', 'stereo');
@@ -167,6 +249,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   List<Map> get _audio => (_iso?['Audio'] as List? ?? const []).whereType<Map>().toList();
 
   void _resetDisc() {
+    _soundMonitor.reset();
     _audioCheck?.cancel();
     _watchdog?.cancel();
     _videoReady?.cancel();
@@ -298,17 +381,25 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     Duration start, {
     bool relay = false,
     int? audio,
+    int? subtitle,
     bool? keepHevc,
     bool automatic = false,
   }) async {
     final request = ++_request;
     bool current() => mounted && request == _request;
     final same = src.id == _source?.id;
+    final previousSubtitle = same ? _burned : null;
+    _discSubsOff = subtitle != null ? subtitle < 0 : same && (_discSubsOff || _subtitles.selected == 'no');
+    _burned = null;
+    _subtitles.reset();
     if (!same || !relay) _discReport = null;
     if (!automatic) _triedAudio.clear();
     final keep = keepHevc ?? (same && relay ? _keepHevc : true);
     final saved = same && relay && keep == _keepHevc ? _iso : null;
     final selected = audio ?? (same ? _audioId : null);
+    final ordinal = _itemId == widget.itemId && src.id == (widget.sourceId ?? _sources.firstOrNull?.id)
+        ? widget.audioOrdinal
+        : null;
     if (_started && !same) await _reportStopped();
     if (!current()) return;
     if (!same) _started = false;
@@ -322,6 +413,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       _notice = src.isIso ? '正在读取原盘目录…' : null;
     });
     try {
+      _color.setIosDisc(Platform.isIOS && src.isIso);
       var url = _client.streamUrl(_itemId, src, _playSessionId);
       if (!src.isIso && _previousChannels != null) {
         await _setDiscAudio(false);
@@ -358,14 +450,33 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
             _keepHevc = true;
             info = await _client.isoInfo(_itemId, src.id, keepHevc: true);
             if (!mounted || !current()) return;
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('原盘转码不可用，保留原视频并转换音频。${error.message}')));
+            _playerNotice.show('已保留原视频，仅转换音频');
           }
           if (!current()) return;
           _iso = info;
           final ids = discAudioIds(_audio);
-          _audioId = ids.contains(selected) ? selected : ids.firstOrNull;
+          final preferred = ordinal == null || ordinal < 0
+              ? null
+              : int.tryParse('${_audio.elementAtOrNull(ordinal)?['Id']}');
+          _audioId = ids.contains(selected)
+              ? selected
+              : ids.contains(preferred)
+              ? preferred
+              : ids.firstOrNull;
           _offset = start;
-          url = _client.isoUrl(_itemId, src.id, _playSessionId, start, audioId: _audioId, keepHevc: _keepHevc);
+          if (!_discSubsOff && info['Hardware'] == 'vaapi') {
+            final candidate = subtitle ?? previousSubtitle ?? chineseDiscSubtitle(_discSubs);
+            if (candidate != null && _discSubs.any((s) => '${s['Id']}' == '$candidate')) _burned = candidate;
+          }
+          url = _client.isoUrl(
+            _itemId,
+            src.id,
+            _playSessionId,
+            start,
+            audioId: _audioId,
+            subtitleId: _burned,
+            keepHevc: _keepHevc,
+          );
         }
         setState(() => _notice = _disc != null ? '正在直读 115 原盘正片…' : '正在等待放映台输出视频…');
         _videoReady = _player.stream.width.listen((width) {
@@ -413,6 +524,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         Media(url, httpHeaders: _disc == null ? _client.mediaHeaders : null, start: _iso == null ? start : null),
       );
       if (!current()) return;
+      if (_iso == null && ordinal != null && ordinal >= 0) _selectInitialAudio(ordinal, request);
       if (!src.isIso) _opening = false;
     } catch (e) {
       if (!current()) return;
@@ -428,16 +540,10 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       });
       return;
     }
-    // 外挂字幕：放映台给的 DeliveryUrl
-    final subs = _external(src);
-    if (subs.isNotEmpty) {
-      try {
-        await _player.setSubtitleTrack(subs.first);
-      } catch (_) {
-        /* 字幕不可用时继续播放 */
-      }
-    }
     if (!current()) return;
+    if (_burned == null && !_discSubsOff) {
+      _subtitles.watch(external: _external(src), pids: _disc?.subtitleLanguages ?? const {});
+    }
     _started = true;
     unawaited(_client.reportStart(_body(start)).catchError((_) {}));
     _progressTimer?.cancel();
@@ -470,6 +576,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   @override
   void dispose() {
+    _playerNotice.dispose();
     // 先停播放器、恢复屏幕方向，别的清理放后面，哪一步出错都不影响这两件事
     final stopped = _body(_position, paused: true);
     _progressTimer?.cancel();
@@ -483,6 +590,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       _client.reportStopped(stopped).catchError((_) {});
     }
     _color.dispose();
+    _subtitles.reset();
     _player.dispose();
     // 不能在 dispose 里用 ref，改用提前拿到的容器刷新首页和详情的进度
     _container.invalidate(homeProvider);
@@ -521,6 +629,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
       body: _error != null && it == null
           ? _ErrorView(message: _error!, onBack: _close)
           : StagePlayerView(
+              notice: _playerNotice,
               key: ValueKey((_itemId, it?.id, _source?.id)),
               searchName: it?.id == _itemId && _source != null ? it?.displayName : "",
               episodeNumber: it?.type == "Episode" ? it?.indexNumber : null,
@@ -529,6 +638,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               player: _player,
               controller: _video,
               options: _options,
+              subtitles: _subtitles,
               onFinish: _finish,
               canSkip: () => mounted && _started && !_opening && _source != null,
               color: _color,
@@ -547,6 +657,18 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
               offset: _offset,
               fullDuration: _iso == null ? null : _discDuration,
               seekDisc: _iso == null ? null : (time) => _open(_source!, time, relay: true),
+              burnedSubtitle: _burned != null,
+              discSubtitles: [
+                if (_burned != null)
+                  PlayerMenuItem('关闭原盘字幕', false, () => _open(_source!, _position, relay: true, subtitle: -1)),
+                for (final (index, sub) in _discSubs.indexed)
+                  if (int.tryParse('${sub['Id']}') case final int id)
+                    PlayerMenuItem(
+                      'NAS 转码 · ${subtitleLabel(SubtitleTrack('$id', sub['Title']?.toString(), sub['Language']?.toString(), codec: 'pgs'), index + 1)}',
+                      _burned == id,
+                      () => _open(_source!, _position, relay: true, keepHevc: false, subtitle: id),
+                    ),
+              ],
               discAudio: _iso == null
                   ? null
                   : [
@@ -559,6 +681,24 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
                           ),
                     ],
               title: title,
+              cover: widget.cover,
+              logo: it?.imageTags['Logo'] == null
+                  ? null
+                  : _client.imageUrl(it!.id, type: 'Logo', tag: it.imageTags['Logo'].toString(), maxWidth: 440),
+              resources: _sources.isEmpty
+                  ? null
+                  : () async {
+                      final list = _sources;
+                      final pick = await resourcePanel(
+                        context,
+                        [for (final s in list) s.raw],
+                        _source?.id,
+                        ref.read(sessionProvider)?.serverName,
+                      );
+                      if (mounted && pick != null && identical(list, _sources) && list[pick].id != _source?.id) {
+                        await _open(list[pick], _position);
+                      }
+                    },
               onClose: _close,
               onPrev: i > 0 ? () => _step(-1) : null,
               onNext: i >= 0 && i + 1 < _episodes.length ? () => _step(1) : null,

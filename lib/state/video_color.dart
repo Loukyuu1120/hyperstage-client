@@ -34,14 +34,17 @@ extension SignalInfo on Signal {
   }
 }
 
-Map<String, String> mappingOptions(Signal signal, ToneCurve curve) {
+Map<String, String> mappingOptions(Signal signal, ToneCurve curve, {bool iosDisc = false}) {
   // DV 8 也可能带 SDR 基础层。以解码后的实际信号决定是否映射。
   if (!signal.hdr || curve == ToneCurve.system) return const {};
+  final fixedPeak = iosDisc && !signal.dv && const {'pq', 'smpte2084'}.contains(signal.transfer);
   return {
     'target-prim': 'bt.709',
     'target-trc': 'srgb',
     'tone-mapping': curve.option,
-    'hdr-compute-peak': 'auto',
+    // Flutter's 8-bit BGRA surface is SDR. Avoid a per-frame GPU peak scan on UHD discs.
+    if (fixedPeak) 'target-peak': '100',
+    'hdr-compute-peak': fixedPeak ? 'no' : 'auto',
     'dither-depth': '8',
     'dither': 'ordered',
   };
@@ -135,6 +138,12 @@ class VideoColor extends ChangeNotifier {
   Signal signal = (transfer: '', matrix: '', primaries: '', profile: 0);
   ToneCurve curve = ToneCurve.balanced;
   bool limited = false;
+  bool _iosDisc = false;
+  void setIosDisc(bool enabled) {
+    if (enabled == _iosDisc) return;
+    _iosDisc = enabled;
+    _sync();
+  }
 
   Future<void> inspect(VideoParams params, NativePlayer native) async {
     final revision = ++_revision;
@@ -168,7 +177,7 @@ class VideoColor extends ChangeNotifier {
     notifyListeners();
     _pending = _pending.then((_) async {
       if (_closed) return;
-      final options = mappingOptions(signal, curve);
+      final options = mappingOptions(signal, curve, iosDisc: _iosDisc);
       final success = await _writer?.apply(options);
       if (!_closed && success == false) {
         limited = true;

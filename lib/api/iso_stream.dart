@@ -25,9 +25,24 @@ class IsoStream {
   int _retries = 0;
   int _refreshes = 0;
   final _opening = Stopwatch();
+  final _sample = Stopwatch();
+  int _readBytes = 0;
+  double? _rate;
+  void _recordBytes(int bytes) {
+    if (!_sample.isRunning) _sample.start();
+    _readBytes += bytes;
+    if (_sample.elapsedMilliseconds >= 1500) {
+      _rate = _readBytes / 1000 / _sample.elapsedMilliseconds;
+      _sample.reset();
+      _readBytes = 0;
+    }
+  }
+
   String get diagnostics =>
       '原盘解析 ${(_opening.elapsedMilliseconds / 1000).toStringAsFixed(1)} 秒'
-      '\n区间请求 $_ranges 次 · 重试 $_retries 次 · 刷新直链 $_refreshes 次';
+      '\n区间请求 $_ranges 次 · 重试 $_retries 次 · 刷新直链 $_refreshes 次'
+      '${_rate == null ? '' : '\n最近区间吞吐 ${_rate!.toStringAsFixed(1)} MB/s'}';
+  Map<int, String> subtitleLanguages = const {};
   late final List<Extent> _feature;
   late final int _length;
   final _path =
@@ -45,7 +60,9 @@ class IsoStream {
     _opening.start();
     try {
       await _metadata(256 * sector, sector);
-      _feature = await BlurayDisc(_metadata, _size).mainFeature();
+      final disc = BlurayDisc(_metadata, _size);
+      _feature = await disc.mainFeature();
+      subtitleLanguages = disc.subtitleLanguages;
       _length = _feature.fold(0, (n, e) => n + e.length);
       final probe = BytesBuilder();
       for (final e in discSlice(_feature, 0, 192 * 5)) {
@@ -223,6 +240,7 @@ class IsoStream {
             await for (final chunk in input.timeout(const Duration(seconds: 15))) {
               if (disconnected || _closed) return;
               if (sent - before + chunk.length > count) throw const FormatException('原盘响应过长');
+              _recordBytes(chunk.length);
               res.add(chunk);
               sent += chunk.length;
               pending += chunk.length;

@@ -29,7 +29,13 @@ PlaybackStats playbackStats(
   int number(String key) => int.tryParse(props[key] ?? '') ?? 0;
   double decimal(String key) => double.tryParse(props[key] ?? '') ?? 0;
   final w = number('video-params/w'), h = number('video-params/h');
-  final codec = props['video-codec-name'] ?? '';
+  final codec =
+      [
+        props['current-tracks/video/codec'],
+        props['video-codec-name'],
+        props['video-format'],
+      ].whereType<String>().where((s) => s.isNotEmpty).firstOrNull ??
+      '';
   final hw = props['hwdec-current'] ?? '';
   final audio = props['current-tracks/audio/codec'] ?? '';
   final audioName = [props['current-tracks/audio/title'], props['audio-codec']].whereType<String>().join(' ');
@@ -43,7 +49,7 @@ PlaybackStats playbackStats(
   });
   // 优先呈现正在解码的轨道。服务端的片源标记只能作为缺失信息的补充。
   final marks = <String>{
-    if (codec.isNotEmpty) hw.isNotEmpty && hw != 'no' ? 'HW' : 'SW',
+    if (hw.isNotEmpty) hw != 'no' ? 'HW' : 'SW',
     if (episode != null && episode.isNotEmpty) episode,
     if (w > 0 || h > 0)
       ...detected.where((v) => RegExp(r'^\d+[KP]$').hasMatch(v))
@@ -111,4 +117,19 @@ class PlaybackBadgeBar extends StatelessWidget {
       ),
     );
   }
+}
+
+String pipelineDetails(Map<String, String> props) {
+  final hw = props['hwdec-current'];
+  final seconds = double.tryParse(props['demuxer-cache-duration'] ?? '');
+  final drops = int.tryParse(props['frame-drop-count'] ?? '');
+  final decoderDrops = int.tryParse(props['decoder-frame-drop-count'] ?? '');
+  final output = int.tryParse(props['audio-out-params/channel-count'] ?? '');
+  return [
+    if (hw != null && hw.isNotEmpty) '解码 ${hw == 'no' ? '软件' : hw}',
+    if (seconds != null && seconds.isFinite && seconds >= 0) '缓存 ${seconds.toStringAsFixed(1)} 秒',
+    if (drops != null) '渲染丢帧 $drops',
+    if (decoderDrops != null) '解码丢帧 $decoderDrops',
+    if (output != null && output > 0) '输出 $output 声道',
+  ].join(' · ');
 }

@@ -79,6 +79,26 @@ Uint8List fixture() {
 }
 
 void main() {
+  test('原盘播放中音频时钟持续停滞才恢复，暂停及跳转不误判', () {
+    final monitor = DiscAudioMonitor();
+    bool check(int pos, String pts) => monitor.needsRecovery({
+      'aid': '2',
+      'audio-out-params/channel-count': '2',
+      'audio-pts': pts,
+    }, Duration(seconds: pos));
+    expect(check(10, '10.2'), isFalse);
+    expect(check(13, '13.2'), isFalse);
+    expect(check(16, '13.2'), isFalse);
+    expect(check(19, '13.2'), isTrue);
+    monitor.reset();
+    expect(check(25, '25'), isFalse);
+    expect(check(28, '25'), isFalse);
+    expect(check(300, '25'), isFalse);
+    expect(check(303, '303'), isFalse);
+    expect(check(306, ''), isFalse);
+    expect(check(309, ''), isTrue);
+  });
+
   test('蜘蛛侠原盘：跳过 273 分钟菜单，选中 145 分钟正片，不扫描更短花絮', () async {
     final lengths = {'00020': 400000000, '00800': 87200000000};
     final result = await selectBlurayTitle([
@@ -137,6 +157,12 @@ void main() {
     expect(MediaSource({'Container': 'mkv'}).isIso, isFalse);
     final url = Uri.parse(c.isoUrl('item', 'version', 's', const Duration(milliseconds: 12345), audioId: 0));
     expect(url.path, '/HyperStage/Iso/item/stream.mp4');
+    expect(url.queryParameters.containsKey('SubId'), isFalse);
+    expect(
+      Uri.parse(c.isoUrl('item', 'version', 's', Duration.zero, subtitleId: 4611, keepHevc: false))
+          .queryParameters['SubId'],
+      '4611',
+    );
     expect(url.queryParameters, containsPair('Start', '12.345'));
     expect(url.queryParameters, containsPair('AudioId', '0'));
     expect(url.queryParameters, containsPair('api_key', 'a+b'));

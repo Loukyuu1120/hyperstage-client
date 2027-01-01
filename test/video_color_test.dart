@@ -5,6 +5,15 @@ Signal source(String transfer, {String matrix = '', int profile = 0}) =>
     (transfer: transfer, matrix: matrix, primaries: 'bt.2020', profile: profile);
 
 void main() {
+  test('iOS PQ 原盘固定 SDR 目标，原生杜比与 SDR 不强制峰值', () {
+    final options = mappingOptions(source('pq'), ToneCurve.balanced, iosDisc: true);
+    expect(options['target-peak'], '100');
+    expect(options['hdr-compute-peak'], 'no');
+    expect(mappingOptions(source('pq', profile: 5), ToneCurve.balanced, iosDisc: true)['target-peak'], isNull);
+    expect(mappingOptions(source('bt.1886'), ToneCurve.balanced, iosDisc: true), isEmpty);
+    expect(mappingOptions(source('pq'), ToneCurve.system, iosDisc: true), isEmpty);
+  });
+
   test('仅依据解码信号映射，不单凭广色域或 DV 标签强制转换', () {
     for (final s in [source(''), source('bt.1886'), source('bt.1886', profile: 8)]) {
       expect(mappingOptions(s, ToneCurve.balanced), isEmpty);

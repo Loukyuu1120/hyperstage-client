@@ -39,11 +39,21 @@ final routerProvider = Provider<GoRouter>((ref) {
       StatefulShellRoute.indexedStack(
         builder: (context, state, shell) => _Shell(shell),
         branches: [
-          StatefulShellBranch(routes: [GoRoute(path: '/home', builder: (_, _) => const HomePage())]),
-          StatefulShellBranch(routes: [GoRoute(path: '/categories', builder: (_, _) => const CategoriesPage())]),
-          StatefulShellBranch(routes: [GoRoute(path: '/online', builder: (_, _) => const OnlinePage())]),
-          StatefulShellBranch(routes: [GoRoute(path: '/favorites', builder: (_, _) => const CollectionPage())]),
-          StatefulShellBranch(routes: [GoRoute(path: '/me', builder: (_, _) => const MePage())]),
+          StatefulShellBranch(
+            routes: [GoRoute(path: '/home', builder: (_, _) => const HomePage())],
+          ),
+          StatefulShellBranch(
+            routes: [GoRoute(path: '/categories', builder: (_, _) => const CategoriesPage())],
+          ),
+          StatefulShellBranch(
+            routes: [GoRoute(path: '/online', builder: (_, _) => const OnlinePage())],
+          ),
+          StatefulShellBranch(
+            routes: [GoRoute(path: '/favorites', builder: (_, _) => const CollectionPage())],
+          ),
+          StatefulShellBranch(
+            routes: [GoRoute(path: '/me', builder: (_, _) => const MePage())],
+          ),
         ],
       ),
       GoRoute(path: '/views', builder: (_, _) => const ViewsPage()),
@@ -63,11 +73,16 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/online/:src/:id',
         builder: (_, s) => OnlineDetailPage(sourceId: s.pathParameters['src']!, id: s.pathParameters['id']!),
       ),
-      GoRoute(path: '/item/:id', builder: (_, s) => DetailPage(id: s.pathParameters['id']!)),
+      GoRoute(
+        path: '/item/:id',
+        builder: (_, s) => DetailPage(id: s.pathParameters['id']!),
+      ),
       GoRoute(
         path: '/play/:id',
         builder: (_, s) => PlayerPage(
           itemId: s.pathParameters['id']!,
+          audioOrdinal: int.tryParse(s.uri.queryParameters['audio'] ?? ''),
+          sourceId: s.uri.queryParameters['source'],
           startTicks: int.tryParse(s.uri.queryParameters['start'] ?? '') ?? 0,
         ),
       ),

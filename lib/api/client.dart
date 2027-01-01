@@ -222,6 +222,7 @@ class HyperStageClient {
     String? filters,
     String? searchTerm,
     String? studioId,
+    ({String id, String name})? person,
     String? genreId,
     String? tagId,
   }) async {
@@ -236,6 +237,8 @@ class HyperStageClient {
       'Filters': ?filters,
       'SearchTerm': ?searchTerm,
       'StudioIds': ?studioId,
+      if (person != null && person.id.isNotEmpty) 'PersonIds': person.id,
+      if (person != null && person.id.isEmpty) 'Person': person.name,
       'GenreIds': ?genreId,
       'TagIds': ?tagId,
       'Fields': _fields,
@@ -320,11 +323,12 @@ class HyperStageClient {
     }
   }
 
-  String isoUrl(String itemId,String sourceId,String session, Duration start,{int? audioId,bool keepHevc=true}) =>
+  String isoUrl(String itemId,String sourceId,String session, Duration start,{int? audioId,int? subtitleId,bool keepHevc=true}) =>
     Uri.parse('$baseUrl/HyperStage/Iso/$itemId/stream.mp4').replace(queryParameters:{
       'MediaSourceId':sourceId,'Start':(start.inMilliseconds/1000).toStringAsFixed(3),
       'Hevc':keepHevc?'1':'0','PlaySessionId':session,'DeviceId':deviceId,'api_key':?token,
       if(audioId!=null)'AudioId':'$audioId',
+      if(subtitleId!=null)'SubId':'$subtitleId',
     }).toString();
 
   /// 直链地址：服务器会 302 到网盘直链，或者在需要时自己中转。

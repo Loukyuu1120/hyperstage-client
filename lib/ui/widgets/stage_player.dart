@@ -1,3 +1,9 @@
+import 'wave_seek.dart';
+import 'common.dart' show NetImage;
+import 'water_tap.dart';
+import 'player_notice.dart';
+import '../../state/subtitle_selection.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -33,7 +39,12 @@ export 'player_menu.dart' show PlayerMenuItem;
 class StagePlayerView extends StatefulWidget {
   const StagePlayerView({
     super.key,
+    required this.notice,
+    this.cover,
+    this.logo,
+    this.resources,
     required this.player,
+    required this.subtitles,
     required this.options,
     required this.onFinish,
     required this.canSkip,
@@ -49,6 +60,8 @@ class StagePlayerView extends StatefulWidget {
     this.fullDuration,
     this.seekDisc,
     this.discAudio,
+    this.discSubtitles = const [],
+    this.burnedSubtitle = false,
     this.onPrev,
     this.searchName,
     this.episodeNumber,
@@ -69,7 +82,13 @@ class StagePlayerView extends StatefulWidget {
   final Duration? fullDuration;
   final ValueChanged<Duration>? seekDisc;
   final List<PlayerMenuItem>? discAudio;
+  final List<PlayerMenuItem> discSubtitles;
+  final bool burnedSubtitle;
+  final String? cover, logo;
+  final VoidCallback? resources;
+  final PlayerNotice notice;
   final Player player;
+  final SubtitleSelection subtitles;
   final PlaybackOptions options;
   final VoidCallback onFinish;
   final bool Function() canSkip;
@@ -99,6 +118,8 @@ class StagePlayerView extends StatefulWidget {
 
 class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingObserver {
   bool _shown = true;
+  bool _openingInfo = true;
+  Timer? _openingTimer;
   bool _choosing = false;
   bool _locked = false;
   bool _landscape = true;
@@ -106,6 +127,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   Duration? _dragging;
   PlaybackStats _info = (marks: const [], details: '', speed: '');
   bool _capturing = false;
+  String _pipeline = '';
   bool _reading = false;
   Timer? _infoTimer;
   final _subs = <StreamSubscription<dynamic>>[];
@@ -194,7 +216,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
         return;
       }
       if (!manual && !retry) return;
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      widget.notice.hide();
       final groups = <String, List<MatchEpisode>>{};
       for (final r in results) {
         (groups[r.title] ??= []).add(r);
@@ -277,9 +299,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   void _message(String text) {
     if (mounted && (PlaybackHost.of(context)?.mini == true || PlaybackHost.of(context)?.system == true)) return;
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
+    widget.notice.show(text);
   }
 
   Future<void> _import(bool comments) async {
@@ -312,7 +332,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
           _message('请选择 SRT、ASS、SSA 或 VTT 字幕');
           return;
         }
-        await p.setSubtitleTrack(SubtitleTrack.uri(Uri.file(path).toString(), title: file.name));
+        await widget.subtitles.select(SubtitleTrack.uri(Uri.file(path).toString(), title: file.name));
       }
     } catch (_) {
       _message(comments ? '无法读取弹幕，请选择 UTF-8 的 B 站 XML 文件' : '字幕加载失败');
@@ -406,7 +426,15 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
       p.stream.playing.listen((playing) {
         if (mounted) {
           setState(() {});
-          if (playing) _bumpHide();
+          if (playing) {
+            if (_openingInfo && _openingTimer == null && widget.cover != null && !_locked) {
+              setState(() => _shown = false);
+            }
+            _bumpHide();
+            _openingTimer ??= Timer(const Duration(milliseconds: 3200), () {
+              if (mounted) setState(() => _openingInfo = false);
+            });
+          }
         }
       }),
     );
@@ -423,6 +451,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     );
     _subs.add(p.stream.buffering.listen((_) => mounted ? setState(() {}) : null));
     _subs.add(p.stream.rate.listen((_) => mounted ? setState(() {}) : null));
+    if (p.state.playing) _openingInfo = false;
     _readInfo();
     _infoTimer = Timer.periodic(const Duration(seconds: 2), (_) => _readInfo());
     _bumpHide();
@@ -432,6 +461,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _hide?.cancel();
+    _openingTimer?.cancel();
     _infoTimer?.cancel();
     _levels?.cancel();
     for (final s in _subs) {
@@ -443,12 +473,18 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
 
   Future<void> _readInfo() async {
     final native = p.platform;
-    if (native is! NativePlayer || !mounted || !_shown || _locked || _reading) return;
+    if (native is! NativePlayer || !mounted || (!_shown && !_openingInfo) || _locked || _reading) return;
     _reading = true;
     try {
       const keys = [
         'hwdec-current',
         'video-codec-name',
+        'current-tracks/video/codec',
+        'video-format',
+        'demuxer-cache-duration',
+        'frame-drop-count',
+        'decoder-frame-drop-count',
+        'audio-out-params/channel-count',
         'video-params/w',
         'video-params/h',
         'container-fps',
@@ -473,7 +509,10 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
             ? 'E$episode'
             : 'S${widget.seasonNumber}E$episode',
       );
-      setState(() => _info = info);
+      setState(() {
+        _info = info;
+        _pipeline = pipelineDetails(Map.fromIterables(keys, values));
+      });
     } finally {
       _reading = false;
     }
@@ -551,6 +590,17 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white),
               ),
+              if (_pipeline.isNotEmpty)
+                Text(
+                  _pipeline,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70),
+                ),
+              if (widget.disc && widget.color.signal.hdr)
+                Text(
+                  widget.color.limited ? '色彩映射部分选项未生效' : 'HDR 片源 · SDR 纹理输出 · ${widget.color.curve.label}',
+                  style: const TextStyle(color: Colors.white70),
+                ),
               if (widget.discDiagnostics?.call() case final String report)
                 Text(
                   report,
@@ -639,6 +689,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   void _more() {
     final until = widget.color.nativePlayback.sleepUntil;
     _sheet(null, [
+      if (widget.resources != null) PlayerMenuItem('播放资源', false, widget.resources),
       PlayerMenuItem.branch(
         options.software ? '软解码' : '硬解码',
         Icons.memory,
@@ -682,7 +733,10 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   }
 
   void _toggle() {
-    setState(() => _shown = !_shown);
+    setState(() {
+      _openingInfo = false;
+      _shown = !_shown;
+    });
     if (_shown) {
       _readInfo();
       _bumpHide();
@@ -739,24 +793,29 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   }
 
   void _subtitle() {
+    if (widget.burnedSubtitle) {
+      _sheet('原盘字幕 · NAS 转码', widget.discSubtitles);
+      return;
+    }
     final list = p.state.tracks.subtitle.where((t) => t.id != 'auto' && t.id != 'no').toList();
-    final cur = p.state.track.subtitle.id;
+    final cur = widget.subtitles.selected ?? p.state.track.subtitle.id;
     _sheet('字幕', [
+      ...widget.discSubtitles,
       PlayerMenuItem('载入本地字幕 · SRT / ASS / VTT', false, () => _import(false)),
-      for (final sub in widget.external)
+      for (final (index, sub) in widget.external.indexed)
         PlayerMenuItem(
-          '外挂 · ${sub.title ?? sub.language ?? "字幕"}',
+          '外挂 · ${subtitleLabel(sub, index + 1)}',
           cur == sub.id,
-          () => p.setSubtitleTrack(sub).catchError((_) {
+          () => widget.subtitles.select(sub).catchError((_) {
             _message('外挂字幕加载失败');
           }),
         ),
-      PlayerMenuItem('关闭字幕', cur == 'no', () => p.setSubtitleTrack(SubtitleTrack.no())),
+      PlayerMenuItem('关闭字幕', cur == 'no', () => widget.subtitles.select(SubtitleTrack.no())),
       for (var i = 0; i < list.length; i++)
         PlayerMenuItem(
-          _trackLabel(list[i].title, list[i].language, list[i].codec, i),
+          subtitleLabel(list[i], i + 1, discLanguage: widget.subtitles.languages[list[i].id]),
           list[i].id == cur,
-          () => p.setSubtitleTrack(list[i]),
+          () => widget.subtitles.select(list[i]),
         ),
     ]);
   }
@@ -828,19 +887,23 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
   }
 
-  Widget _icon(IconData icon, VoidCallback? onTap, {String? tip, double size = 26}) => IconButton(
-    tooltip: tip,
-    onPressed: onTap == null
-        ? null
-        : () {
-            _bumpHide();
-            onTap();
-          },
-    constraints: const BoxConstraints(minWidth: 42, minHeight: 44),
-    padding: const EdgeInsets.all(5),
-    icon: Icon(icon, size: size),
-    color: Colors.white,
-    disabledColor: Colors.white24,
+  Widget _icon(IconData icon, VoidCallback? onTap, {String? tip, double size = 26}) => WaterTap(
+    enabled: onTap != null,
+    child: IconButton(
+      style: IconButton.styleFrom(overlayColor: Colors.transparent),
+      tooltip: tip,
+      onPressed: onTap == null
+          ? null
+          : () {
+              _bumpHide();
+              onTap();
+            },
+      constraints: const BoxConstraints(minWidth: 42, minHeight: 44),
+      padding: const EdgeInsets.all(5),
+      icon: Icon(icon, size: size),
+      color: Colors.white,
+      disabledColor: Colors.white24,
+    ),
   );
 
   @override
@@ -1012,6 +1075,51 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
           ),
           if (_choosing && widget.episodes != null)
             EpisodePanel(widget.episodes!, () => setState(() => _choosing = false)),
+          if (widget.cover != null && !MediaQuery.disableAnimationsOf(context))
+            IgnorePointer(
+              key: const ValueKey("openingCover"),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: 1),
+                duration: const Duration(milliseconds: 820),
+                builder: (_, t, child) {
+                  if (t >= 1) return const SizedBox.shrink();
+                  return LayoutBuilder(
+                    builder: (_, box) {
+                      final q = Curves.easeInOutCubic.transform((t / .59).clamp(0.0, 1.0));
+                      final scale = 1 - Curves.easeInCubic.transform(((t - .59) / .41).clamp(0.0, 1.0));
+                      final d = box.biggest.shortestSide;
+                      return Center(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(d * q),
+                          child: SizedBox(
+                            width: (box.maxWidth * (1 - q) + d * q) * scale,
+                            height: (box.maxHeight * (1 - q) + d * q) * scale,
+                            child: NetImage(widget.cover, hideOnError: true),
+                          ),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          if (_openingInfo && !_shown && !_locked && playing && _info.marks.isNotEmpty)
+            SafeArea(
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(20)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                      child: PlaybackBadgeBar(_info, onTap: _showStats),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          PlayerNoticeView(widget.notice),
         ],
       ],
     );
@@ -1027,6 +1135,66 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     ),
   );
 
+  Widget _timeline(bool playing) => StreamBuilder<Duration>(
+    stream: p.stream.position,
+    builder: (_, _) {
+      final dur = _duration;
+      final pos = _dragging ?? _position;
+      final max = dur.inMilliseconds.toDouble();
+      return Row(
+        children: [
+          SizedBox(
+            width: 64,
+            child: Text(
+              _fmt(pos),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ),
+          Expanded(
+            child: WaveSeek(
+              playing: playing && _shown,
+              progress: max <= 0 ? 0 : (pos.inMilliseconds / max).clamp(0.0, 1.0),
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3,
+                  activeTrackColor: Colors.transparent,
+                  secondaryActiveTrackColor: Colors.white54,
+                  inactiveTrackColor: Colors.white24,
+                  thumbColor: Colors.white,
+                  overlayShape: SliderComponentShape.noOverlay,
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                ),
+                child: Slider(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 20),
+                  value: max <= 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
+                  max: max <= 0 ? 1 : max,
+                  secondaryTrackValue: max <= 0
+                      ? null
+                      : (p.state.buffer + widget.offset).inMilliseconds.clamp(0, max).toDouble(),
+                  onChangeStart: (_) => _hide?.cancel(),
+                  onChanged: max <= 0 ? null : (v) => setState(() => _dragging = Duration(milliseconds: v.round())),
+                  onChangeEnd: (v) {
+                    _seek(Duration(milliseconds: v.round()));
+                    setState(() => _dragging = null);
+                    _bumpHide();
+                  },
+                ),
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 64,
+            child: Text(
+              _fmt(dur),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+            ),
+          ),
+        ],
+      );
+    },
+  );
   Widget _controls(bool playing) {
     final size = MediaQuery.sizeOf(context);
     final safe = MediaQuery.paddingOf(context);
@@ -1037,6 +1205,162 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     final stacked = !wide && size.height - safe.vertical >= 285;
     final until = widget.color.nativePlayback.sleepUntil;
     final stats = PlaybackBadgeBar(_info, onTap: _showStats);
+    final cinema = available >= 630 && size.height - safe.vertical >= 300 && size.width > size.height;
+    if (cinema) {
+      Widget round(Widget child) => Container(
+        margin: const EdgeInsets.symmetric(horizontal: 3),
+        decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0x6429292d)),
+        child: child,
+      );
+      void rate(double step) {
+        final next = (p.state.rate + step).clamp(.5, 3.0);
+        p.setRate(next).then((_) {
+          if (mounted) setState(() {});
+        });
+      }
+
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  round(_icon(Icons.arrow_back_rounded, widget.onClose, tip: '关闭')),
+                  Expanded(
+                    child: widget.logo == null
+                        ? Text(
+                            widget.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                          )
+                        : Align(
+                            alignment: Alignment.centerLeft,
+                            child: SizedBox(
+                              width: 140,
+                              height: 42,
+                              child: NetImage(widget.logo, fit: BoxFit.contain, hideOnError: true),
+                            ),
+                          ),
+                  ),
+                  if (Platform.isIOS)
+                    const SizedBox.square(dimension: 44, child: UiKitView(viewType: 'hyperstage/route')),
+                  if (PlaybackMode.of(context) != null) ...[
+                    if (Platform.isIOS || Platform.isAndroid)
+                      round(
+                        _icon(Icons.picture_in_picture_alt, () async {
+                          final ok = await PlaybackHost.of(context)!
+                              .enterSystem((p.state.height ?? 0) > (p.state.width ?? 0));
+                          if (!ok && mounted) _message('画中画暂未启动');
+                        }, tip: '系统画中画'),
+                      ),
+                    round(_icon(Icons.close_fullscreen, () => PlaybackHost.of(context)!.minimize(), tip: '应用内小窗')),
+                  ],
+                  round(_icon(Icons.aspect_ratio, _aspect, tip: '画面')),
+                  round(_icon(Icons.screen_rotation, _rotate, tip: '转屏')),
+                  if (widget.resources != null) round(_icon(Icons.layers_outlined, widget.resources, tip: '播放资源')),
+                  round(_icon(Icons.more_horiz, _more, tip: '更多')),
+                ],
+              ),
+              Row(
+                children: [
+                  Expanded(child: SizedBox(height: 30, child: stats)),
+                  Text(
+                    '${_clock(DateTime.now())}   ${_info.speed}',
+                    style: const TextStyle(color: Colors.white, fontSize: 11),
+                  ),
+                ],
+              ),
+              Expanded(
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        round(_icon(Icons.photo_camera_outlined, _capture, tip: '保存原画截图')),
+                        const SizedBox(height: 6),
+                        round(_icon(Icons.lock_open, () => setState(() => _locked = true), tip: '锁定')),
+                      ],
+                    ),
+                    Row(
+                      children: [
+                        round(_icon(Icons.fast_rewind_rounded, () => _jump(-10), tip: '后退 10 秒', size: 32)),
+                        const SizedBox(width: 28),
+                        round(
+                          Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: _icon(
+                              playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                              () => p.playOrPause(),
+                              tip: playing ? '暂停' : '播放',
+                              size: 46,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 28),
+                        round(_icon(Icons.fast_forward_rounded, () => _jump(10), tip: '快进 10 秒', size: 32)),
+                      ],
+                    ),
+                    FittedBox(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          round(_icon(Icons.remove, () => rate(-.25), tip: '降低倍速')),
+                          GestureDetector(
+                            onTap: _speed,
+                            child: Padding(
+                              padding: const EdgeInsets.all(6),
+                              child: Text(
+                                '${p.state.rate}×',
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                              ),
+                            ),
+                          ),
+                          round(_icon(Icons.add, () => rate(.25), tip: '提高倍速')),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Row(
+                children: [
+                  _icon(Icons.skip_previous, widget.onPrev, tip: '上一集'),
+                  _icon(Icons.skip_next, widget.onNext, tip: '下一集'),
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  _icon(Icons.chat_bubble_outline, _commentsMenu, tip: '弹幕'),
+                  if ((widget.episodes?.length ?? 0) > 1)
+                    _icon(
+                      Icons.format_list_bulleted,
+                      () => setState(() {
+                        _shown = false;
+                        _choosing = true;
+                      }),
+                      tip: '选集',
+                    ),
+                ],
+              ),
+              Row(
+                children: [
+                  Expanded(child: _timeline(playing)),
+                  round(_icon(Icons.music_note, _audio, tip: '音轨')),
+                  round(_icon(Icons.subtitles_outlined, _subtitle, tip: '字幕')),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return SizedBox.expand(
       child: SafeArea(
         child: Padding(
@@ -1106,7 +1430,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                   ],
                   if (PlaybackMode.of(context) != null) ...[
                     _icon(Icons.close_fullscreen, () {
-                      ScaffoldMessenger.of(context).clearSnackBars();
+                      widget.notice.hide();
                       PlaybackHost.of(context)!.minimize();
                     }, tip: '应用内小窗'),
                     if (Platform.isAndroid || Platform.isIOS)
@@ -1114,17 +1438,18 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                         final portrait = (p.state.height ?? 0) > (p.state.width ?? 0);
                         final ok = await PlaybackHost.of(context)!.enterSystem(portrait);
                         if (!ok && mounted) {
-                          _message(
-                            Platform.isIOS ? '画中画未启动，请等画面播放后重试。自动小窗可在「设置 → 通用 → 画中画」开启' : '系统画中画不可用，请检查手机的画中画权限',
-                          );
+                          _message(Platform.isIOS ? '画中画未启动，请在播放后重试' : '请检查画中画权限');
                         }
                       }, tip: '系统画中画'),
                   ],
-                  TextButton(
-                    onPressed: _speed,
-                    child: Text(
-                      '${p.state.rate}×',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                  WaterTap(
+                    child: TextButton(
+                      style: TextButton.styleFrom(overlayColor: Colors.transparent),
+                      onPressed: _speed,
+                      child: Text(
+                        '${p.state.rate}×',
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      ),
                     ),
                   ),
                 ],
@@ -1152,64 +1477,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                   _icon(Icons.more_horiz, _more, tip: '更多'),
                 ],
               ),
-              // 进度条
-              StreamBuilder<Duration>(
-                stream: p.stream.position,
-                builder: (_, _) {
-                  final dur = _duration;
-                  final pos = _dragging ?? _position;
-                  final max = dur.inMilliseconds.toDouble();
-                  return Row(
-                    children: [
-                      SizedBox(
-                        width: 64,
-                        child: Text(
-                          _fmt(pos),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white, fontSize: 13),
-                        ),
-                      ),
-                      Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3,
-                            activeTrackColor: Colors.white,
-                            secondaryActiveTrackColor: Colors.white54,
-                            inactiveTrackColor: Colors.white24,
-                            thumbColor: Colors.white,
-                            overlayShape: SliderComponentShape.noOverlay,
-                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                          ),
-                          child: Slider(
-                            value: max <= 0 ? 0 : pos.inMilliseconds.clamp(0, max).toDouble(),
-                            max: max <= 0 ? 1 : max,
-                            secondaryTrackValue: max <= 0
-                                ? null
-                                : (p.state.buffer + widget.offset).inMilliseconds.clamp(0, max).toDouble(),
-                            onChangeStart: (_) => _hide?.cancel(),
-                            onChanged: max <= 0
-                                ? null
-                                : (v) => setState(() => _dragging = Duration(milliseconds: v.round())),
-                            onChangeEnd: (v) {
-                              _seek(Duration(milliseconds: v.round()));
-                              setState(() => _dragging = null);
-                              _bumpHide();
-                            },
-                          ),
-                        ),
-                      ),
-                      SizedBox(
-                        width: 64,
-                        child: Text(
-                          _fmt(dur),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white, fontSize: 13),
-                        ),
-                      ),
-                    ],
-                  );
-                },
-              ),
+              _timeline(playing),
               // 底栏
               Row(
                 children: [

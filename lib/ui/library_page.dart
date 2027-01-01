@@ -102,9 +102,11 @@ class LibraryPage extends ConsumerStatefulWidget {
     this.genreId,
     this.tagId,
     this.studioId,
+    this.person,
     this.folder = false,
   });
   final String? studioId;
+  final ({String id, String name})? person;
   final bool folder;
   final String? genreId, tagId;
   final String id;
@@ -132,6 +134,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       !widget.folder &&
       widget.genreId == null &&
       widget.tagId == null &&
+      widget.person == null &&
       widget.studioId == null &&
       widget.collectionType != 'boxsets';
   String? get _types => switch (widget.collectionType) {
@@ -192,6 +195,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       final page = await c.items(
         parentId: widget.id.isEmpty || widget.id == 'filter' ? null : widget.id,
         studioId: widget.studioId,
+        person: widget.person,
         recursive: !_folders,
         genreId: widget.genreId,
         tagId: widget.tagId,

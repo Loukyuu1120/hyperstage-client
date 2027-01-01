@@ -46,6 +46,7 @@ class BlurayDisc {
   BlurayDisc(this.read, this.size);
   final DiscRead read;
   final int size;
+  Map<int, String> subtitleLanguages = const {};
   final _parts = <List<Extent>>[];
   final _entries = <_Address, List<Extent>>{};
 
@@ -90,7 +91,22 @@ class BlurayDisc {
     if (stream == null) throw const FormatException('缺少原盘视频目录');
     final clips = await _directory(stream);
     final files = clips.keys.where((s) => s.endsWith('.M2TS')).toList();
-    if (files.length == 1) return _file(clips[files.single]!);
+    Future<List<Extent>> feature(String name) async {
+      final parts = await _file(clips[name]!);
+      final info = dirs['CLIPINF'];
+      if (info != null) {
+        try {
+          final index = await _directory(info);
+          final address = index[name.replaceFirst('.M2TS', '.CLPI')];
+          if (address != null) subtitleLanguages = clpiSubtitleLanguages(await _bytes(address));
+        } catch (_) {
+          /* Optional metadata must never prevent playback. */
+        }
+      }
+      return parts;
+    }
+
+    if (files.length == 1) return feature(files.single);
     final playlist = dirs['PLAYLIST'];
     if (playlist != null) {
       final lists = await _directory(playlist);
@@ -130,21 +146,22 @@ class BlurayDisc {
       });
       // 多段拼接需要处理剪辑点和时间戳，交给服务器的原盘接口。
       if (selected.length > 1) throw const FormatException('多段蓝光播放列表');
-      if (selected.isNotEmpty) return _file(clips[selected.single]!);
+      if (selected.isNotEmpty) return feature(selected.single);
       if (candidates.isNotEmpty) throw const FormatException('未找到可信的正片播放列表');
     }
     _check(files.isNotEmpty && files.length <= 256);
-    List<Extent> best = [];
+    String? best;
     int biggest = 0;
     for (final file in files) {
       final parts = await _file(clips[file]!);
       final length = parts.fold<int>(0, (n, e) => n + e.length);
       if (length > biggest) {
         biggest = length;
-        best = parts;
+        best = file;
       }
     }
-    return best;
+    if (best == null) throw const FormatException('没有有效的蓝光正片');
+    return feature(best);
   }
 
   int _physical(_Address a) => discSlice(_parts[a.part], a.block * sector, sector).single.start;
@@ -248,4 +265,26 @@ Future<List<String>> selectBlurayTitle(
     if (best.isNotEmpty) return best;
   }
   return [];
+}
+
+/// CLPI ProgramInfo associates Blu-ray presentation graphics PIDs with ISO 639 codes.
+Map<int, String> clpiSubtitleLanguages(Uint8List bytes) {
+  final out = <int, String>{};
+  if (bytes.length < 16 || bytes.text(0, 4) != 'HDMV') return out;
+  final data = ByteData.sublistView(bytes);
+  final program = data.getUint32(12);
+  if (program < 16 || program + 14 > bytes.length || bytes[program + 5] == 0) return out;
+  final count = bytes[program + 12];
+  int pos = program + 14;
+  for (int i = 0; i < count && pos + 3 <= bytes.length; i++) {
+    final pid = data.getUint16(pos), length = bytes[pos + 2];
+    pos += 3;
+    if (pos + length > bytes.length) break;
+    if (length >= 4 && bytes[pos] == 0x90) {
+      final code = bytes.text(pos + 1, 3).toLowerCase();
+      if (RegExp(r'^[a-z]{3}$').hasMatch(code)) out[pid] = code;
+    }
+    pos += length;
+  }
+  return out;
 }

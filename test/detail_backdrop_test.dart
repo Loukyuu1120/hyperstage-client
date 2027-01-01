@@ -3,6 +3,34 @@ import 'package:material_ui/material_ui.dart';
 import 'package:hyperstage/ui/widgets/detail_backdrop.dart';
 
 void main() {
+  testWidgets('竖版海报铺满宽度，片名居中且留出首屏操作区', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            padding: EdgeInsets.zero,
+            children: const [
+              DetailBackdrop(
+                portrait: true,
+                image: ColoredBox(color: Colors.indigo),
+                foreground: Align(alignment: Alignment.bottomCenter, child: Text('片名')),
+              ),
+              Text('继续播放'),
+            ],
+          ),
+        ),
+      ),
+    );
+    final cover = tester.getRect(find.byType(DetailBackdrop));
+    expect(cover.width, 390);
+    expect(cover.height, closeTo(844 * .59, 1));
+    expect(tester.getCenter(find.text('片名')).dx, cover.center.dx);
+    expect(tester.getTopLeft(find.text('继续播放')).dy, cover.bottom);
+  });
+
   testWidgets('详情图顶边固定，片名随正文上移，下拉放大并回弹', (tester) async {
     final controller = ScrollController();
     addTearDown(controller.dispose);

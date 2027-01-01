@@ -1,3 +1,5 @@
+import '../state/subtitle_selection.dart';
+
 import 'dart:io';
 
 import 'widgets/playback_host.dart';
@@ -18,6 +20,7 @@ import '../state/online.dart' show preferencesProvider;
 import '../state/playback_options.dart';
 import '../state/video_color.dart';
 import 'online_detail_page.dart';
+import 'widgets/player_notice.dart';
 import 'widgets/stage_player.dart';
 import 'widgets/online_image.dart';
 import 'widgets/episode_panel.dart';
@@ -38,7 +41,9 @@ class OnlinePlayerPage extends ConsumerStatefulWidget {
 }
 
 class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
+  final _playerNotice = PlayerNotice();
   late final Player _player = Player();
+  late final _subtitles = SubtitleSelection(_player);
   late final VideoColor _color;
   PlaybackHostState? _host;
   late final _options = PlaybackOptions(
@@ -165,6 +170,8 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
       });
     }
     // 直连时就是普通的视频网站请求；中转地址走放映台，带上我们的 UA
+    final seq = _seq;
+    _subtitles.reset();
     await _player.open(
       Media(
         url,
@@ -172,6 +179,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
         start: Duration(milliseconds: startMs),
       ),
     );
+    if (mounted && seq == _seq && direct == _direct) _subtitles.watch();
   }
 
   /// 直连不行：记下这个片源，改走放映台中转，从刚才的位置接着放。
@@ -201,6 +209,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
 
   @override
   void dispose() {
+    _playerNotice.dispose();
     // 先停播放器、恢复屏幕方向
     _directTimer?.cancel();
     _saveTimer?.cancel();
@@ -213,6 +222,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     _host?.detach(_player);
     PlayerScreen.leave();
     _color.dispose();
+    _subtitles.reset();
     _player.dispose();
     _client.onlineStop();
     super.dispose();
@@ -239,12 +249,14 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     return Scaffold(
       backgroundColor: Colors.black,
       body: StagePlayerView(
+        notice: _playerNotice,
         key: ValueKey(_index),
         searchName: show.detail.title,
         episodeNumber: multi ? episodeNumber(show.episodes[_index].name) : null,
         player: _player,
         controller: _video,
         options: _options,
+        subtitles: _subtitles,
         onFinish: _finish,
         canSkip: () => mounted && _ready,
         color: _color,
