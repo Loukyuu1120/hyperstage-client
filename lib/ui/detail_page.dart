@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'widgets/item_actions.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -277,16 +278,23 @@ class _DetailBodyState extends ConsumerState<_DetailBody> {
                     ),
                   IconButton(
                     tooltip: played ? '标为没看过' : '标为已看',
-                    icon: Icon(
+                    icon: PopIcon(
                       played ? Icons.check_circle : Icons.check_circle_outline,
                       color: played ? scheme.primary : null,
+                      on: played,
                     ),
-                    onPressed: () => _toggle(played: true),
+                    onPressed: () {
+                      if (!played) HapticFeedback.lightImpact();
+                      _toggle(played: true);
+                    },
                   ),
                   IconButton(
                     tooltip: fav ? '取消收藏' : '收藏',
-                    icon: Icon(fav ? Icons.favorite : Icons.favorite_border, color: fav ? accentRed : null),
-                    onPressed: () => _toggle(played: false),
+                    icon: PopIcon(fav ? Icons.favorite : Icons.favorite_border, color: fav ? accentRed : null, on: fav),
+                    onPressed: () {
+                      if (!fav) HapticFeedback.lightImpact();
+                      _toggle(played: false);
+                    },
                   ),
                 ],
               ),
@@ -630,7 +638,13 @@ class _EpisodeStripState extends ConsumerState<_EpisodeStrip> {
               child: AnimatedOpacity(
                 duration: const Duration(milliseconds: 180),
                 opacity: i == _index ? 1 : .65,
-                child: PosterCard(items[i], width: double.infinity, wide: true),
+                // 旁边的集数稍微缩小，翻到哪一集那一集就放大回来
+                child: AnimatedScale(
+                  scale: i == _index ? 1 : .93,
+                  duration: const Duration(milliseconds: 320),
+                  curve: Curves.easeOutBack,
+                  child: PosterCard(items[i], width: double.infinity, wide: true),
+                ),
               ),
             ),
           ),

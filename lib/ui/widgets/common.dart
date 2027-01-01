@@ -228,6 +228,26 @@ class _EntryFadeState extends State<EntryFade> with SingleTickerProviderStateMix
   );
 }
 
+/// 状态切换的图标（收藏、已看）：换图标时弹一下，打开时还会轻震
+class PopIcon extends StatelessWidget {
+  const PopIcon(this.icon, {super.key, this.color, this.on = false});
+  final IconData icon;
+  final Color? color;
+  final bool on;
+
+  @override
+  Widget build(BuildContext context) => AnimatedSwitcher(
+    duration: const Duration(milliseconds: 420),
+    switchInCurve: Curves.elasticOut,
+    switchOutCurve: Curves.easeIn,
+    transitionBuilder: (child, a) => ScaleTransition(
+      scale: Tween(begin: on ? .4 : .7, end: 1.0).animate(a),
+      child: FadeTransition(opacity: a, child: child),
+    ),
+    child: Icon(icon, key: ValueKey((icon, on)), color: color),
+  );
+}
+
 /// 按下时轻轻缩小一点，松手弹回，手指一滑（在滚动）就不缩
 class PressScale extends StatefulWidget {
   const PressScale({super.key, required this.child, this.scale = .96});
