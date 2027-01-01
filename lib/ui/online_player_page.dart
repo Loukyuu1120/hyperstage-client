@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../state/stream_tuning.dart';
 import 'widgets/playback_host.dart';
 
 import 'dart:async';
@@ -38,7 +39,7 @@ class OnlinePlayerPage extends ConsumerStatefulWidget {
 }
 
 class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
-  late final Player _player = Player();
+  late final Player _player = Player(configuration: streamPlayerConfiguration);
   late final VideoColor _color;
   PlaybackHostState? _host;
   late final _options = PlaybackOptions(
@@ -75,6 +76,7 @@ class _OnlinePlayerPageState extends ConsumerState<OnlinePlayerPage> {
     super.initState();
     _options.scope = 'online.$sourceId.${show.id}';
     _color = VideoColor(_player);
+    tuneForStreaming(_player);
     PlayerScreen.enter();
     _host = PlaybackHost.of(context);
     _host?.attach(_player);

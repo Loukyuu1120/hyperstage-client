@@ -1391,7 +1391,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
             onLongPressEnd: _locked ? null : (_) => _holdEnd(),
             onLongPressCancel: _locked ? null : _holdEnd,
           ),
-          if (p.state.buffering) const Center(child: CircularProgressIndicator(color: Colors.white70)),
+          if (p.state.buffering) Center(child: _BufferingBadge(p)),
           ?widget.overlay,
           if (_hud != null)
             IgnorePointer(
@@ -1915,4 +1915,72 @@ class _Heatmap extends CustomPainter {
 
   @override
   bool shouldRepaint(_Heatmap old) => old.comments != comments || old.total != total;
+}
+
+
+/// 缓冲时转圈下面显示网速和缓冲进度，像 SenPlayer 一样让人知道是不是网不好
+class _BufferingBadge extends StatefulWidget {
+  const _BufferingBadge(this.player);
+  final Player player;
+
+  @override
+  State<_BufferingBadge> createState() => _BufferingBadgeState();
+}
+
+class _BufferingBadgeState extends State<_BufferingBadge> {
+  Timer? _timer;
+  String _speed = '';
+  int? _percent;
+
+  @override
+  void initState() {
+    super.initState();
+    _read();
+    _timer = Timer.periodic(const Duration(milliseconds: 700), (_) => _read());
+  }
+
+  Future<void> _read() async {
+    final native = widget.player.platform;
+    if (native is! NativePlayer) return;
+    final values = await Future.wait([
+      native.getProperty('cache-speed').catchError((_) => ''),
+      native.getProperty('cache-buffering-state').catchError((_) => ''),
+    ]);
+    if (!mounted) return;
+    final speed = double.tryParse(values[0]) ?? 0;
+    setState(() {
+      _speed = speed > 0 ? playbackRate(speed, bytes: true) : '';
+      _percent = int.tryParse(values[1]);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = [if (_percent != null && _percent! > 0) '$_percent%', if (_speed.isNotEmpty) _speed];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const CircularProgressIndicator(color: Colors.white70),
+        if (parts.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          DecoratedBox(
+            decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Text(
+                '缓冲中 · ${parts.join(' · ')}',
+                style: const TextStyle(color: Colors.white, fontSize: 13, fontFeatures: [FontFeature.tabularFigures()]),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
 }

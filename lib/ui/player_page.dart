@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import '../state/stream_tuning.dart';
 import 'widgets/playback_host.dart';
 
 import 'dart:async';
@@ -35,7 +36,7 @@ class PlayerPage extends ConsumerStatefulWidget {
 }
 
 class _PlayerPageState extends ConsumerState<PlayerPage> {
-  late final Player _player = Player(configuration: const PlayerConfiguration(title: '放映台'));
+  late final Player _player = Player(configuration: streamPlayerConfiguration);
   late final VideoColor _color;
   PlaybackHostState? _host;
   late final _options = PlaybackOptions(
@@ -201,6 +202,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     // 115 直链绑定 User-Agent，播放器要和接口请求用同一个
     final native = _player.platform;
     if (native is NativePlayer) native.setProperty('user-agent', userAgent);
+    tuneForStreaming(_player);
     _done = _player.stream.completed.listen((d) {
       if (!d || !mounted || _opening || _source == null) return;
       if (_source!.isIso && _discDuration > Duration.zero && _position + const Duration(seconds: 8) < _discDuration) {
