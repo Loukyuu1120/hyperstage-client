@@ -214,9 +214,33 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         }
         return;
       }
+      // 网断了或网盘直链过期时，mpv 也会报「放完了」。离结尾还远就当中断，从原位置重新打开
+      final total = _player.state.duration;
+      final at = _position;
+      if (total > Duration.zero && at + const Duration(seconds: 8) < total && _reconnects < 3) {
+        _reconnects++;
+        _lastReconnect = DateTime.now();
+        final reopening = _open(_source!, at, automatic: true);
+        // _open 开头会清掉提示，所以在它之后再设
+        setState(() => _notice = '播放中断了，正在从 ${_clock(at)} 接着放…');
+        reopening.whenComplete(() {
+          if (mounted && _notice?.startsWith('播放中断了') == true) setState(() => _notice = null);
+        });
+        return;
+      }
       _finish();
     });
     _load(widget.itemId, widget.startTicks);
+  }
+
+  /// 中途断流后自动重连的次数；正常播放两分钟后清零，换集也清零
+  int _reconnects = 0;
+  DateTime? _lastReconnect;
+
+  static String _clock(Duration d) {
+    final h = d.inHours, m = d.inMinutes % 60, sec = d.inSeconds % 60;
+    String two(int v) => '$v'.padLeft(2, '0');
+    return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
   }
 
   int get _epIndex => _episodes.indexWhere((e) => e.id == _itemId);
@@ -263,6 +287,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
 
   Future<void> _load(String id, int startTicks) async {
     final request = ++_request;
+    _reconnects = 0;
     final stopped = _started ? _reportStopped() : null;
     _opening = true;
     if (_player.state.playing) _player.pause();
@@ -472,6 +497,11 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     _progressTimer?.cancel();
     _progressTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       _maybePreload();
+      final last = _lastReconnect;
+      if (last != null && DateTime.now().difference(last) > const Duration(minutes: 2) && _player.state.playing) {
+        _reconnects = 0;
+        _lastReconnect = null;
+      }
       _client.reportProgress(_body(_position)).catchError((_) {});
     });
   }
