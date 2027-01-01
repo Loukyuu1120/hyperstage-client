@@ -208,7 +208,7 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
                     separatorBuilder: (_, _) => const SizedBox(width: 12),
                     itemBuilder: (_, i) {
                       final h = history[i];
-                      return _OnlineCardView(
+                      return OnlineCardView(
                         source: src,
                         card: OnlineCard({'id': h.id, 'title': h.title, 'cover': h.cover, 'remarks': src.isVideo ? '' : '看到 ${h.epName}'}),
                         width: wide ? 200 : 120,
@@ -269,7 +269,7 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
               sliver: SliverGrid.builder(
                 gridDelegate: posterGrid(context, MediaQuery.sizeOf(context).width - 32, wide: wide),
                 itemCount: _items.length,
-                itemBuilder: (_, i) => _OnlineCardView(
+                itemBuilder: (_, i) => OnlineCardView(
                   source: src,
                   card: _items[i],
                   width: double.infinity,
@@ -287,8 +287,8 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
   }
 }
 
-class _OnlineCardView extends StatelessWidget {
-  const _OnlineCardView({required this.source, required this.card, required this.width});
+class OnlineCardView extends StatelessWidget {
+  const OnlineCardView({super.key, required this.source, required this.card, required this.width});
   final OnlineSource source;
   final OnlineCard card;
   final double width;
