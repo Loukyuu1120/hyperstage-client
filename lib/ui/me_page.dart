@@ -85,17 +85,13 @@ class MePage extends ConsumerWidget {
           ),
           if (recent.isNotEmpty)
             ItemRow(title: '最近看过', items: recent.take(10).toList(), wide: true, onMore: () => context.push('/history')),
-          const SectionTitle('播放和显示'),
+          const SectionTitle('播放'),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Panel(
               child: Column(
                 children: [
-                  ListTile(
-                    leading: const Icon(Icons.download_outlined),
-                    title: const Text('下载管理'),
-                    onTap: () => openDownloads(context),
-                  ),
+                  if (s != null) _AutoSkipSwitch(account: '${s.serverId}.${s.userId}'),
                   ListTile(
                     leading: const Icon(Icons.chat_bubble_outline),
                     title: const Text('弹幕 API'),
@@ -103,8 +99,23 @@ class MePage extends ConsumerWidget {
                     onTap: () => editDanmu(context),
                   ),
                   ListTile(
+                    leading: const Icon(Icons.download_outlined),
+                    title: const Text('下载管理'),
+                    onTap: () => openDownloads(context),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SectionTitle('外观'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Panel(
+              child: Column(
+                children: [
+                  ListTile(
                     leading: const Icon(Icons.contrast_rounded),
-                    title: const Text('外观'),
+                    title: const Text('深浅色'),
                     trailing: DropdownButton<ThemeMode>(
                       value: mode,
                       underline: const SizedBox.shrink(),
@@ -119,22 +130,16 @@ class MePage extends ConsumerWidget {
                     ),
                   ),
                   const _AccentPicker(),
-                  if (s != null) _AutoSkipSwitch(account: '${s.serverId}.${s.userId}'),
-                  const Divider(height: 1, indent: 16, endIndent: 16),
-                  SwitchListTile(
-                    title: const Text('在线片源优先直连'),
-                    subtitle: const Text('本机直接访问短剧 TV、SUB 影视、MangaDex 和包子漫画，搜索词也会发给站点。失败时改走放映台。短剧 TV 使用明文 HTTP。'),
-                    value: ref.watch(directBrowsingProvider),
-                    onChanged: (v) async {
-                      try {
-                        await ref.read(directBrowsingProvider.notifier).setEnabled(v);
-                      } catch (e) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-                        }
-                      }
-                    },
-                  ),
+                ],
+              ),
+            ),
+          ),
+          const SectionTitle('内容和在线片源'),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Panel(
+              child: Column(
+                children: [
                   SwitchListTile(
                     title: const Text('隐藏 NSFW'),
                     subtitle: const Text('存在账号上，网页和其他客户端一起生效'),
@@ -157,7 +162,20 @@ class MePage extends ConsumerWidget {
                           }
                         : null,
                   ),
-
+                  SwitchListTile(
+                    title: const Text('在线片源优先直连'),
+                    subtitle: const Text('本机直接访问短剧 TV、SUB 影视、MangaDex 和包子漫画，搜索词也会发给站点。失败时改走放映台。短剧 TV 使用明文 HTTP。'),
+                    value: ref.watch(directBrowsingProvider),
+                    onChanged: (v) async {
+                      try {
+                        await ref.read(directBrowsingProvider.notifier).setEnabled(v);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                        }
+                      }
+                    },
+                  ),
                   ListTile(
                     leading: const Icon(Icons.play_circle_outline),
                     title: const Text('在线片源'),
