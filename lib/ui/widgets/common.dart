@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'item_actions.dart';
 import '../player_page.dart';
 import 'playback_host.dart';
@@ -167,6 +169,62 @@ SliverGridDelegate posterGrid(BuildContext context, double available, {bool wide
     crossAxisSpacing: 12,
     mainAxisSpacing: 10,
     mainAxisExtent: w * (wide ? 9 / 16 : 1.5) + captionHeight(context),
+  );
+}
+
+/// 列表项进场：从下面一点点浮上来并淡入。前一屏的项目按顺序错开一点点出现，
+/// 往下滚出来的项目直接淡入，不用等。
+class EntryFade extends StatefulWidget {
+  const EntryFade({super.key, required this.index, required this.child});
+  final int index;
+  final Widget child;
+
+  static const stagger = Duration(milliseconds: 28);
+  static const duration = Duration(milliseconds: 380);
+
+  @override
+  State<EntryFade> createState() => _EntryFadeState();
+}
+
+class _EntryFadeState extends State<EntryFade> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: EntryFade.duration);
+  late final Animation<double> _t = CurvedAnimation(parent: _c, curve: Curves.easeOutCubic);
+  Timer? _delay;
+
+  @override
+  void initState() {
+    super.initState();
+    // 系统开了「减少动态效果」时直接显示
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (MediaQuery.maybeDisableAnimationsOf(context) == true) {
+        _c.value = 1;
+        return;
+      }
+      final i = widget.index;
+      if (i < 12) {
+        _delay = Timer(EntryFade.stagger * i, () => mounted ? _c.forward() : null);
+      } else {
+        _c.forward();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _t,
+    child: widget.child,
+    builder: (_, child) => Opacity(
+      opacity: _t.value,
+      child: Transform.translate(offset: Offset(0, 18 * (1 - _t.value)), child: child),
+    ),
   );
 }
 
@@ -409,7 +467,10 @@ class ItemRow extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             itemCount: items.length,
             separatorBuilder: (_, _) => const SizedBox(width: 12),
-            itemBuilder: (_, i) => PosterCard(items[i], width: w, wide: wide),
+            itemBuilder: (_, i) => EntryFade(
+              index: i,
+              child: PosterCard(items[i], width: w, wide: wide),
+            ),
           ),
         ),
       ],

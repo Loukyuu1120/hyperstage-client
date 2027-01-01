@@ -269,11 +269,11 @@ class _SourceBrowserState extends ConsumerState<_SourceBrowser> {
               sliver: SliverGrid.builder(
                 gridDelegate: posterGrid(context, MediaQuery.sizeOf(context).width - 32, wide: wide),
                 itemCount: _items.length,
-                itemBuilder: (_, i) => OnlineCardView(
+                itemBuilder: (_, i) => EntryFade(index: i, child: OnlineCardView(
                   source: src,
                   card: _items[i],
                   width: double.infinity,
-                ),
+                )),
               ),
             ),
           if (_loading)

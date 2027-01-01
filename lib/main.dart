@@ -54,6 +54,14 @@ ThemeData stageTheme([Brightness brightness = Brightness.dark, Accent accent = A
   );
   return ThemeData(
     colorScheme: scheme,
+    // 页面转场：安卓用新的淡入前推；苹果不在表里，沿用系统的右滑进入和边缘返回
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
+        TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+      },
+    ),
     extensions: [StageAccent(accent.seed)],
     scaffoldBackgroundColor: bg,
     appBarTheme: AppBarTheme(

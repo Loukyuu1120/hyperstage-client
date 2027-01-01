@@ -446,7 +446,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
               itemCount: _items.length + (_loading ? 1 : 0),
               itemBuilder: (_, i) => i >= _items.length
                   ? const Center(child: CircularProgressIndicator())
-                  : PosterCard(_items[i], width: double.infinity),
+                  : EntryFade(index: i, child: PosterCard(_items[i], width: double.infinity)),
             ),
     );
   }
@@ -718,7 +718,7 @@ class _CollectionGridState extends ConsumerState<_CollectionGrid> {
               sliver: SliverGrid.builder(
                 gridDelegate: posterGrid(context, MediaQuery.sizeOf(context).width - 32),
                 itemCount: _items.length,
-                itemBuilder: (_, i) => PosterCard(_items[i], width: double.infinity),
+                itemBuilder: (_, i) => EntryFade(index: i, child: PosterCard(_items[i], width: double.infinity)),
               ),
             ),
           if (_items.length < _total)

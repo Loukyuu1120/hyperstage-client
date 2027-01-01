@@ -229,7 +229,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                           sliver: SliverGrid.builder(
                             gridDelegate: posterGrid(context, MediaQuery.sizeOf(context).width - 32),
                             itemCount: items.length,
-                            itemBuilder: (_, i) => PosterCard(items[i], width: double.infinity),
+                            itemBuilder: (_, i) => EntryFade(index: i, child: PosterCard(items[i], width: double.infinity)),
                           ),
                         ),
                 ),
