@@ -3,39 +3,153 @@ import 'dart:ui' show ImageFilter;
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// 毛玻璃面板：背后的内容模糊透出来。
+/// 毛玻璃的底色：跟随主题，或者固定浅色（播放器上的菜单）/深色
+enum GlassTone { auto, light, dark }
+
+/// 提高饱和度的颜色矩阵，让透出来的颜色更鲜亮，接近系统毛玻璃的质感
+List<double> saturationMatrix(double s) {
+  const r = 0.2126, g = 0.7152, b = 0.0722;
+  final i = 1 - s;
+  return [
+    i * r + s, i * g, i * b, 0, 0, //
+    i * r, i * g + s, i * b, 0, 0, //
+    i * r, i * g, i * b + s, 0, 0, //
+    0, 0, 0, 1, 0,
+  ];
+}
+
+/// 毛玻璃面板：背后的内容模糊并提亮饱和度透出来，外加一圈上亮下暗的高光描边、
+/// 顶部一层柔光和外侧的软阴影，层次接近 iOS 的系统材质。
 class Glass extends StatelessWidget {
-  const Glass({super.key, required this.child, this.radius = 28, this.padding = EdgeInsets.zero});
+  const Glass({
+    super.key,
+    required this.child,
+    this.radius = 28,
+    this.padding = EdgeInsets.zero,
+    this.tone = GlassTone.auto,
+    this.blur = 30,
+    this.shadow = true,
+  });
   final Widget child;
   final double radius;
   final EdgeInsets padding;
+  final GlassTone tone;
+  final double blur;
+  final bool shadow;
+
+  static ImageFilter filter(double blur) => ImageFilter.compose(
+    outer: ColorFilter.matrix(saturationMatrix(1.8)),
+    inner: ImageFilter.blur(sigmaX: blur, sigmaY: blur, tileMode: TileMode.mirror),
+  );
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
+    final dark = switch (tone) {
+      GlassTone.auto => Theme.of(context).brightness == Brightness.dark,
+      GlassTone.light => false,
+      GlassTone.dark => true,
+    };
+    final shape = BorderRadius.circular(radius);
+    Widget panel = ClipRRect(
+      borderRadius: shape,
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(radius),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: dark
-                  ? [const Color(0xCC23232A), const Color(0xBD16161C)]
-                  : [const Color(0xE6FFFFFF), const Color(0xC2F7F7FA)],
+        filter: filter(blur),
+        child: CustomPaint(
+          foregroundPainter: GlassRimPainter(radius: radius, dark: dark),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: shape,
+              // 底色淡一些，让背后的颜色透出来；上面再叠一层从上往下渐隐的柔光
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: dark
+                    ? const [Color(0x8C2E2E36), Color(0x9E1A1A20)]
+                    : const [Color(0xB8FFFFFF), Color(0xA6F4F4F8)],
+              ),
             ),
-            border: Border.all(color: dark ? const Color(0x26FFFFFF) : const Color(0x14000000), width: 0.8),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: shape,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.center,
+                  colors: [
+                    Colors.white.withValues(alpha: dark ? .07 : .35),
+                    Colors.white.withValues(alpha: 0),
+                  ],
+                ),
+              ),
+              child: Padding(padding: padding, child: child),
+            ),
           ),
-          child: child,
         ),
       ),
     );
+    if (shadow) {
+      panel = DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: shape,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: dark ? .35 : .12),
+              blurRadius: 24,
+              spreadRadius: -4,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: panel,
+      );
+    }
+    return panel;
   }
 }
+
+/// 毛玻璃边缘的高光：左上亮、中间淡、右下再微微亮一点，像光打在玻璃边上
+class GlassRimPainter extends CustomPainter {
+  const GlassRimPainter({required this.radius, required this.dark});
+  final double radius;
+  final bool dark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(rect.deflate(.5), Radius.circular(radius));
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: dark
+            ? [
+                Colors.white.withValues(alpha: .34),
+                Colors.white.withValues(alpha: .06),
+                Colors.white.withValues(alpha: .16),
+              ]
+            : [
+                Colors.white.withValues(alpha: .95),
+                Colors.white.withValues(alpha: .35),
+                Colors.black.withValues(alpha: .08),
+              ],
+        stops: const [0, .5, 1],
+      ).createShader(rect);
+    canvas.drawRRect(rrect, paint);
+  }
+
+  @override
+  bool shouldRepaint(GlassRimPainter old) => old.radius != radius || old.dark != dark;
+}
+
+/// 选中项底下那块亮一点的小药丸
+LinearGradient _pill(bool dark) => LinearGradient(
+  begin: Alignment.topCenter,
+  end: Alignment.bottomCenter,
+  colors: dark
+      ? [Colors.white.withValues(alpha: .16), Colors.white.withValues(alpha: .07)]
+      : [Colors.black.withValues(alpha: .05), Colors.black.withValues(alpha: .09)],
+);
 
 class GlassNavItem {
   const GlassNavItem(this.icon, this.selectedIcon, this.label);
@@ -77,7 +191,11 @@ class GlassNavBar extends StatelessWidget {
                         duration: const Duration(milliseconds: 220),
                         curve: Curves.easeOut,
                         decoration: BoxDecoration(
-                          color: i == index ? scheme.onSurface.withValues(alpha: 0.09) : Colors.transparent,
+                          gradient: i == index ? _pill(Theme.of(context).brightness == Brightness.dark) : null,
+                          border: Border.all(
+                            color: i == index ? Colors.white.withValues(alpha: .14) : Colors.transparent,
+                            width: .8,
+                          ),
                           borderRadius: BorderRadius.circular((height - 10) / 2),
                         ),
                         child: Column(
@@ -160,7 +278,11 @@ class GlassNavRail extends StatelessWidget {
                         width: double.infinity,
                         margin: EdgeInsets.only(top: i == 0 ? 0 : 4),
                         decoration: BoxDecoration(
-                          color: i == index ? scheme.onSurface.withValues(alpha: 0.09) : Colors.transparent,
+                          gradient: i == index ? _pill(Theme.of(context).brightness == Brightness.dark) : null,
+                          border: Border.all(
+                            color: i == index ? Colors.white.withValues(alpha: .14) : Colors.transparent,
+                            width: .8,
+                          ),
                           borderRadius: BorderRadius.circular(24),
                         ),
                         child: Column(
