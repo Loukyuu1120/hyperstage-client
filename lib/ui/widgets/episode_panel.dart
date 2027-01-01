@@ -1,6 +1,6 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:material_ui/material_ui.dart';
+
+import 'glass.dart';
 
 import '../../api/models.dart';
 
@@ -81,30 +81,19 @@ class _EpisodePanelState extends State<EpisodePanel> {
                     curve: Curves.easeOutCubic,
                     tween: Tween(begin: 1, end: 0),
                     builder: (_, v, child) => Transform.translate(offset: Offset(v * (width + 64), 0), child: child),
-                    child: Container(
+                    child: SizedBox(
                       width: width,
-                      clipBehavior: Clip.antiAlias,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(26),
-                        boxShadow: const [BoxShadow(color: Color(0x24000000), blurRadius: 20)],
-                      ),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: const Color(0xB8FFF9F0),
-                            borderRadius: BorderRadius.circular(26),
-                            border: Border.all(color: Colors.white54),
-                          ),
-                          child: MediaQuery.withClampedTextScaling(
-                            maxScaleFactor: 1.35,
-                            child: ListView.builder(
-                              controller: scroll,
-                              padding: const EdgeInsets.all(7),
-                              itemExtent: extent,
-                              itemCount: widget.items.length,
-                              itemBuilder: (_, i) => _row(widget.items[i], width),
-                            ),
+                      child: Glass(
+                        tone: GlassTone.light,
+                        radius: 26,
+                        child: MediaQuery.withClampedTextScaling(
+                          maxScaleFactor: 1.35,
+                          child: ListView.builder(
+                            controller: scroll,
+                            padding: const EdgeInsets.all(7),
+                            itemExtent: extent,
+                            itemCount: widget.items.length,
+                            itemBuilder: (_, i) => _row(widget.items[i], width),
                           ),
                         ),
                       ),

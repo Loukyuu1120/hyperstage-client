@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/client.dart';
 import '../../api/models.dart';
 import '../../state/session.dart';
+import 'glass.dart';
 import 'playback_host.dart';
 
 bool sameAccount(ServerSession a, ServerSession b) => a.serverId == b.serverId && a.userId == b.userId;
@@ -79,11 +80,10 @@ class AccountList extends ConsumerWidget {
 }
 
 /// 我的页面里点「服务器与账号」弹出的面板
-Future<void> showAccounts(BuildContext context, WidgetRef ref) => showModalBottomSheet<void>(
-  context: context,
-  showDragHandle: true,
-  isScrollControlled: true,
-  builder: (c) => SafeArea(
+Future<void> showAccounts(BuildContext context, WidgetRef ref) => showGlassSheet<void>(
+  context,
+  (c) => Material(
+    type: MaterialType.transparency,
     child: Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Column(

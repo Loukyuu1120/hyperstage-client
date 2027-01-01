@@ -26,6 +26,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../../api/dlna.dart';
 import '../../api/models.dart' show MediaSegment;
 import '../../state/playback_options.dart';
+import 'glass.dart';
 import 'player_menu.dart';
 export 'player_menu.dart' show PlayerMenuItem;
 
@@ -1033,10 +1034,9 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
       _castStop();
       return;
     }
-    final picked = await showModalBottomSheet<DlnaRenderer>(
-      context: context,
-      showDragHandle: true,
-      builder: (_) => const _CastPicker(),
+    final picked = await showGlassSheet<DlnaRenderer>(
+      context,
+      (_) => const Material(type: MaterialType.transparency, child: _CastPicker()),
     );
     if (picked == null || !mounted) return;
     final url = widget.castUrl?.call();

@@ -382,3 +382,35 @@ class Panel extends StatelessWidget {
     );
   }
 }
+
+/// 毛玻璃样式的底部弹出面板：浮在底部、四角圆、左右留边，上面有一根拖动条
+Future<T?> showGlassSheet<T>(BuildContext context, WidgetBuilder builder, {GlassTone tone = GlassTone.auto}) =>
+    showModalBottomSheet<T>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      isScrollControlled: true,
+      barrierColor: Colors.black38,
+      builder: (c) => SafeArea(
+        minimum: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+        child: Glass(
+          tone: tone,
+          radius: 30,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                margin: const EdgeInsets.only(top: 10, bottom: 12),
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Theme.of(c).colorScheme.onSurfaceVariant.withValues(alpha: .4),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Flexible(child: builder(c)),
+            ],
+          ),
+        ),
+      ),
+    );
