@@ -46,6 +46,12 @@ class PlaybackOptions {
   bool enabled(bool intro) => prefs.getBool(key('$scope.skip.$intro')) ?? false;
   void toggle(bool intro) => prefs.setBool(key('$scope.skip.$intro'), !enabled(intro));
 
+  /// 字幕大小（倍数）和往上抬多少像素，所有片子通用。
+  double get subScale => prefs.getDouble(key('subScale')) ?? 1.0;
+  set subScale(double v) => prefs.setDouble(key('subScale'), v);
+  double get subLift => prefs.getDouble(key('subLift')) ?? 0;
+  set subLift(double v) => prefs.setDouble(key('subLift'), v);
+
   /// 上次在这部剧（scope）里选的音轨、字幕：「语言|标题」，字幕关掉记成 off。
   String? track(String kind) => prefs.getString(key('$scope.track.$kind'));
   void setTrack(String kind, String value) => prefs.setString(key('$scope.track.$kind'), value);

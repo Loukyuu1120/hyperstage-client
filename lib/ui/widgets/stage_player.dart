@@ -136,6 +136,12 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
   Offset? _tapAt;
   MediaSegment? _segment;
   bool _tracksApplied = false;
+  bool _upNextClosed = false;
+  late double _subScale = options.subScale;
+  late double _subLift = options.subLift;
+  double _subDelay = 0;
+  double _audioDelay = 0;
+  int _gain = 100;
   Duration? _resumedFrom;
   Timer? _resumeTimer;
   bool _durationSeen = false;
@@ -487,6 +493,23 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
     }
   }
 
+  EpisodeChoice? get _nextEpisode {
+    final list = widget.episodes;
+    if (list == null || widget.onNext == null) return null;
+    final i = list.indexWhere((e) => e.selected);
+    return i >= 0 && i + 1 < list.length ? list[i + 1] : null;
+  }
+
+  /// 快放完时右下角出「下一集」卡片：最后 20 秒，或者进了一直到结尾的片尾。
+  bool _upNextVisible(Duration pos, Duration total) {
+    if (_upNextClosed || _locked || _nextEpisode == null || total <= const Duration(seconds: 60)) return false;
+    final left = total - pos;
+    if (left <= Duration.zero) return false;
+    final outro = widget.segments.any(
+        (x) => x.type == 'Outro' && x.end >= total - const Duration(seconds: 3) && pos >= x.start);
+    return left <= const Duration(seconds: 20) || outro;
+  }
+
   void _watchSegment() {
     if (!mounted || widget.segments.isEmpty) return;
     final pos = _position;
@@ -785,6 +808,7 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
         ],
       ),
       PlayerMenuItem.branch('片头片尾', Icons.movie_outlined, _markers),
+      PlayerMenuItem.branch('字幕与声音', Icons.tune_rounded, _tuning),
       PlayerMenuItem.branch(
         '更多',
         Icons.more_horiz,
@@ -801,6 +825,64 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
         ],
       ),
     ]);
+  }
+
+  Future<void> _mpv(String key, String value) async {
+    final native = p.platform;
+    if (native is NativePlayer) await native.setProperty(key, value).catchError((_) {});
+  }
+
+  String _secs(double v) => '${v > 0 ? '+' : ''}${v.toStringAsFixed(1)} 秒';
+
+  /// 字幕大小、位置、字幕和声音的同步，还有音量增强。
+  List<PlayerMenuItem> _tuning() {
+    void scale(double v) {
+      setState(() => _subScale = v);
+      options.subScale = v;
+    }
+
+    void lift(double v) {
+      setState(() => _subLift = v);
+      options.subLift = v;
+    }
+
+    void subDelay(double v) {
+      setState(() => _subDelay = double.parse(v.toStringAsFixed(1)));
+      _mpv('sub-delay', '$_subDelay');
+    }
+
+    void audioDelay(double v) {
+      setState(() => _audioDelay = double.parse(v.toStringAsFixed(1)));
+      _mpv('audio-delay', '$_audioDelay');
+    }
+
+    return [
+      PlayerMenuItem.branch('字幕大小 · ${(_subScale * 100).round()}%', Icons.format_size_rounded, () => [
+            for (final v in const [0.8, 1.0, 1.2, 1.4, 1.7])
+              PlayerMenuItem('${(v * 100).round()}%', (_subScale - v).abs() < .01, () => scale(v), keepOpen: true),
+          ]),
+      PlayerMenuItem.branch('字幕位置', Icons.vertical_align_center_rounded, () => [
+            for (final (label, v) in const [('贴底', -40.0), ('默认', 0.0), ('高一点', 40.0), ('更高', 90.0)])
+              PlayerMenuItem(label, (_subLift - v).abs() < .5, () => lift(v), keepOpen: true),
+          ]),
+      PlayerMenuItem.branch('字幕同步 · ${_secs(_subDelay)}', Icons.subtitles_outlined, () => [
+            PlayerMenuItem('提前 0.5 秒', false, () => subDelay(_subDelay - .5), keepOpen: true, detail: _secs(_subDelay)),
+            PlayerMenuItem('推后 0.5 秒', false, () => subDelay(_subDelay + .5), keepOpen: true, detail: _secs(_subDelay)),
+            PlayerMenuItem('还原', _subDelay == 0, () => subDelay(0), keepOpen: true),
+          ]),
+      PlayerMenuItem.branch('声音同步 · ${_secs(_audioDelay)}', Icons.graphic_eq_rounded, () => [
+            PlayerMenuItem('提前 0.1 秒', false, () => audioDelay(_audioDelay - .1), keepOpen: true, detail: _secs(_audioDelay)),
+            PlayerMenuItem('推后 0.1 秒', false, () => audioDelay(_audioDelay + .1), keepOpen: true, detail: _secs(_audioDelay)),
+            PlayerMenuItem('还原', _audioDelay == 0, () => audioDelay(0), keepOpen: true),
+          ]),
+      PlayerMenuItem.branch('音量增强 · $_gain%', Icons.volume_up_rounded, () => [
+            for (final v in const [100, 150, 200])
+              PlayerMenuItem('$v%', _gain == v, () {
+                setState(() => _gain = v);
+                _mpv('volume-max', '200').then((_) => p.setVolume(v.toDouble()));
+              }, keepOpen: true),
+          ]),
+    ];
   }
 
   void _bumpHide() {
@@ -1022,7 +1104,8 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
               compact
                   ? 5
                   : MediaQuery.paddingOf(context).bottom +
-                        (_shown && !_locked ? (MediaQuery.sizeOf(context).height > 400 ? 184 : 142) : 20),
+                        (_shown && !_locked ? (MediaQuery.sizeOf(context).height > 400 ? 184 : 142) : 20) +
+                        _subLift,
             ),
             child: SubtitleView(
               controller: widget.controller,
@@ -1030,7 +1113,9 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                 padding: EdgeInsets.zero,
                 textScaler: TextScaler.noScaling,
                 style: TextStyle(
-                  fontSize: compact ? 12 : (MediaQuery.sizeOf(context).shortestSide * .052).clamp(17.0, 28.0),
+                  fontSize: compact
+                      ? 12
+                      : (MediaQuery.sizeOf(context).shortestSide * .052).clamp(17.0, 28.0) * _subScale,
                   height: 1.25,
                   fontWeight: FontWeight.w600,
                   color: Colors.white,
@@ -1157,7 +1242,25 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                 },
               ),
             ),
-          if (_segment != null && !_locked)
+          StreamBuilder<Duration>(
+            stream: p.stream.position,
+            builder: (context, _) {
+              final pos = _position, total = _duration;
+              if (!_upNextVisible(pos, total)) return const SizedBox.shrink();
+              final next = _nextEpisode!;
+              return Positioned(
+                right: 24 + MediaQuery.paddingOf(context).right,
+                bottom: MediaQuery.paddingOf(context).bottom + (_shown ? 150 : 40),
+                child: _UpNextCard(
+                  episode: next,
+                  seconds: (total - pos).inSeconds,
+                  onPlay: widget.onNext!,
+                  onClose: () => setState(() => _upNextClosed = true),
+                ),
+              );
+            },
+          ),
+          if (_segment != null && !_locked && !(_segment!.type == 'Outro' && _upNextVisible(_position, _duration)))
             Positioned(
               right: 24 + MediaQuery.paddingOf(context).right,
               bottom: MediaQuery.paddingOf(context).bottom + (_shown ? 150 : 40),
@@ -1336,7 +1439,13 @@ class _StagePlayerViewState extends State<StagePlayerView> with WidgetsBindingOb
                           child: Stack(
                             alignment: Alignment.center,
                             children: [
-                              if (max > 0 && widget.segments.isNotEmpty)
+                              if (max > 0 && _showComments && _comments.length > 30)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: CustomPaint(painter: _Heatmap(_comments, dur, widget.offset)),
+                                ),
+                              ),
+                            if (max > 0 && widget.segments.isNotEmpty)
                                 Positioned.fill(
                                   child: IgnorePointer(
                                     child: CustomPaint(painter: _SegmentBands(widget.segments, dur)),
@@ -1506,4 +1615,109 @@ class _SegmentBands extends CustomPainter {
 
   @override
   bool shouldRepaint(_SegmentBands old) => old.segments != segments || old.total != total;
+}
+
+class _UpNextCard extends StatelessWidget {
+  const _UpNextCard({required this.episode, required this.seconds, required this.onPlay, required this.onClose});
+  final EpisodeChoice episode;
+  final int seconds;
+  final VoidCallback onPlay;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          width: 300,
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: const Color(0xE61A1A20),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Row(children: [
+            SizedBox(
+              width: 104,
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: ClipRRect(borderRadius: BorderRadius.circular(10), child: episode.image),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Text('下一集 · $seconds 秒', style: const TextStyle(color: Colors.white60, fontSize: 12)),
+                const SizedBox(height: 2),
+                Text(episode.label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Row(children: [
+                  FilledButton(
+                    onPressed: onPlay,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: Colors.black,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    child: const Text('立即播放'),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: onClose,
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close, color: Colors.white60, size: 18),
+                  ),
+                ]),
+              ]),
+            ),
+          ]),
+        ),
+      );
+}
+
+/// 弹幕热度：进度条上方一条起伏的曲线，弹幕越密的地方越高。
+class _Heatmap extends CustomPainter {
+  _Heatmap(this.comments, this.total, this.offset);
+  final List<Comment> comments;
+  final Duration total;
+  final Duration offset;
+  static const _bins = 90, _inset = 7.0, _height = 14.0;
+
+  late final List<double> _levels = () {
+    final ms = total.inMilliseconds;
+    final counts = List<int>.filled(_bins, 0);
+    for (final c in comments) {
+      final t = c.ms + offset.inMilliseconds;
+      if (t < 0 || t >= ms) continue;
+      counts[(t * _bins ~/ ms).clamp(0, _bins - 1)]++;
+    }
+    // 相邻几格平均一下，曲线不会太碎
+    final smooth = [
+      for (var i = 0; i < _bins; i++)
+        (counts[(i - 1).clamp(0, _bins - 1)] + counts[i] * 2 + counts[(i + 1).clamp(0, _bins - 1)]) / 4,
+    ];
+    final top = smooth.fold<double>(0, (a, b) => b > a ? b : a);
+    return top <= 0 ? List<double>.filled(_bins, 0) : [for (final v in smooth) v / top];
+  }();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (total.inMilliseconds <= 0) return;
+    final w = size.width - _inset * 2;
+    final base = size.height / 2 - 3;
+    final path = Path()..moveTo(_inset, base);
+    for (var i = 0; i < _bins; i++) {
+      path.lineTo(_inset + w * (i + .5) / _bins, base - _levels[i] * _height);
+    }
+    path
+      ..lineTo(_inset + w, base)
+      ..close();
+    canvas.drawPath(path, Paint()..color = Colors.white.withValues(alpha: 0.22));
+  }
+
+  @override
+  bool shouldRepaint(_Heatmap old) => old.comments != comments || old.total != total;
 }
