@@ -4,10 +4,11 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'bluray.dart';
+import 'iso_isolate.dart' show DiscReader;
 import 'client.dart';
 
 /// 播放器只能读取本次选中的正片，不能把任意 URL 转发到局域网。
-class IsoStream {
+class IsoStream implements DiscReader {
   IsoStream(this.entry);
   final Uri entry;
   final _http = HttpClient()
@@ -43,17 +44,20 @@ class IsoStream {
     }
   }
 
+  @override
   String get diagnostics =>
       '原盘解析 ${(_opening.elapsedMilliseconds / 1000).toStringAsFixed(1)} 秒'
       '\n${_parallel ? '双路预读' : '单路兼容'} · 预读 $_readAhead 次'
       '\n区间请求 $_ranges 次 · 重试 $_retries 次 · 刷新直链 $_refreshes 次'
       '${_rate == null ? '' : '\n最近区间吞吐 ${_rate!.toStringAsFixed(1)} MB/s'}';
+  @override
   Map<int, String> subtitleLanguages = const {};
   late final List<Extent> _feature;
   late final int _length;
   final _path =
       '/${List.generate(16, (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, "0")).join()}.m2ts';
 
+  @override
   void close() {
     _opening.stop();
     _closed = true;
@@ -62,6 +66,7 @@ class IsoStream {
     _blocks.clear();
   }
 
+  @override
   Future<Uri> open() async {
     _opening.start();
     try {

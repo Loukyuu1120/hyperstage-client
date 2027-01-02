@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hyperstage/api/bluray.dart';
 import 'package:hyperstage/api/client.dart';
+import 'package:hyperstage/api/iso_isolate.dart';
 import 'package:hyperstage/api/iso_stream.dart';
 import 'package:hyperstage/api/models.dart';
 
@@ -216,6 +217,39 @@ void main() {
       expect(r.headers.value('X-Emby-Token'), isNull);
       if (r.uri.path == '/cdn') expect(r.uri.query, isEmpty);
     }
+  });
+  test('原盘直读放在单独线程里也能读出正片、拖动和报错', () async {
+    final data = fixture();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((req) async {
+      final pair = req.headers.value('range')!.substring(6).split('-').map(int.parse).toList();
+      req.response.statusCode = 206;
+      req.response.headers.set('content-range', 'bytes ${pair.first}-${pair.last}/${data.length}');
+      req.response.add(data.sublist(pair.first, pair.last + 1));
+      await req.response.close();
+    });
+    final stream = IsolatedIsoStream(Uri.parse('http://127.0.0.1:${server.port}/film'));
+    addTearDown(stream.close);
+    final uri = await stream.open().timeout(const Duration(seconds: 20));
+    expect(uri.host, '127.0.0.1');
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    final whole = await (await client.getUrl(uri)).close();
+    expect(whole.contentLength, 3840);
+    expect(
+      (await whole.fold<List<int>>([], (a, b) => a..addAll(b))).take(960),
+      data.sublist(620 * sector, 620 * sector + 960),
+    );
+    final req = await client.getUrl(uri);
+    req.headers.set('range', 'bytes=1919-1920');
+    final slice = await req.close();
+    expect(await slice.fold<List<int>>([], (a, b) => a..addAll(b)), [55, 66]);
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(stream.diagnostics, contains('原盘解析'));
+
+    final bad = IsolatedIsoStream(Uri.parse('http://127.0.0.1:1/none'));
+    await expectLater(bad.open(), throwsA(isA<DiscOpenError>()));
   });
   test('115 短暂 503 和过期直链 403 后从原偏移刷新，短响应不丢字节', () async {
     final data = fixture();

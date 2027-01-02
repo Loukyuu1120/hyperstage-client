@@ -14,7 +14,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../api/client.dart';
-import '../api/iso_stream.dart';
+import '../api/iso_isolate.dart';
 import '../api/models.dart';
 import '../api/media_marks.dart';
 import '../state/session.dart';
@@ -111,7 +111,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     apply(_player.state.tracks);
   }
 
-  IsoStream? _disc;
+  DiscReader? _disc;
   String? _discReport;
   String? _discDiagnostics() => _disc?.diagnostics ?? _discReport;
   void _recordDisc(String reason) {
@@ -479,12 +479,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         await _setDiscAudio(true);
         if (!current()) return;
         if (!relay) {
-          final disc = _disc = IsoStream(Uri.parse(url));
+          final disc = _disc = IsolatedIsoStream(Uri.parse(url));
           try {
             url = (await disc.open().timeout(const Duration(seconds: 30))).toString();
           } catch (error) {
             if (current()) {
-              _recordDisc(error is TimeoutException ? '读取原盘目录超时' : '直读探测失败（${error.runtimeType}）');
+              final timeout = error is TimeoutException || (error is DiscOpenError && error.timeout);
+              final type = error is DiscOpenError ? error.type : '${error.runtimeType}';
+              _recordDisc(timeout ? '读取原盘目录超时' : '直读探测失败（$type）');
             }
             disc.close();
             if (!current()) return;
