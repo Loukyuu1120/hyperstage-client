@@ -12,7 +12,7 @@ class IsoStream implements DiscReader {
   IsoStream(this.entry);
   final Uri entry;
   final _http = HttpClient()
-    ..maxConnectionsPerHost = 3
+    ..maxConnectionsPerHost = 4
     ..autoUncompress = false
     ..userAgent = userAgent
     ..connectionTimeout = const Duration(seconds: 10);
@@ -24,7 +24,11 @@ class IsoStream implements DiscReader {
   final _blocks = <int, Uint8List>{};
   static const _window = 8 * 1024 * 1024;
   static const _batch = 256 * 1024;
-  bool _parallel = true;
+
+  /// 同时向 115 要几段数据。单条连接的速度常常不够 4K 原盘的码率，三路并行把总吞吐抬上去；
+  /// 网盘拒绝并发（429/503 或预读段出错）时逐级降到两路、一路。
+  int _depth = 3;
+  void _throttle() => _depth = max(1, _depth - 1);
   int _readAhead = 0;
   int _requests = 0;
   int _ranges = 0;
@@ -47,7 +51,11 @@ class IsoStream implements DiscReader {
   @override
   String get diagnostics =>
       '原盘解析 ${(_opening.elapsedMilliseconds / 1000).toStringAsFixed(1)} 秒'
-      '\n${_parallel ? '双路预读' : '单路兼容'} · 预读 $_readAhead 次'
+      '\n${switch (_depth) {
+        1 => '单路兼容',
+        2 => '双路预读',
+        _ => '$_depth路预读',
+      }} · 预读 $_readAhead 次'
       '\n区间请求 $_ranges 次 · 重试 $_retries 次 · 刷新直链 $_refreshes 次'
       '${_rate == null ? '' : '\n最近区间吞吐 ${_rate!.toStringAsFixed(1)} MB/s'}';
   @override
@@ -152,7 +160,7 @@ class IsoStream implements DiscReader {
       }
       await res.listen(null).cancel();
       if (stopped?.call() != true && _readAhead > 0 && (res.statusCode == 429 || res.statusCode == 503)) {
-        _parallel = false;
+        _throttle();
       }
       if ([408, 429, 500, 502, 503, 504].contains(res.statusCode)) {
         throw HttpException('原盘区间暂时不可用 ${res.statusCode}');
@@ -300,7 +308,8 @@ class IsoStream implements DiscReader {
         var generation = 0;
         var scheduled = sent;
         var pending = 0;
-        Stream<Uint8List>? next;
+        // 已经开始下载、还没轮到发给播放器的后续段，按顺序排队
+        final ahead = <Stream<Uint8List>>[];
         Stream<Uint8List> schedule() {
           final token = generation;
           final count = min(e.length - scheduled, _window);
@@ -311,12 +320,11 @@ class IsoStream implements DiscReader {
 
         try {
           while (sent < e.length && !disconnected && !_closed) {
-            final current = next ?? schedule();
-            next = null;
+            final current = ahead.isNotEmpty ? ahead.removeAt(0) : schedule();
             void prefetch() {
-              if (_parallel && next == null && scheduled < e.length && sent >= warm) {
+              while (ahead.length < _depth - 1 && scheduled < e.length && sent >= warm) {
                 _readAhead++;
-                next = schedule();
+                ahead.add(schedule());
               }
             }
 
@@ -340,11 +348,11 @@ class IsoStream implements DiscReader {
                   error is! IOException && error is! TimeoutException && error is! FormatException) {
                 rethrow;
               }
-              // 并发受限时丢弃预读，从已交付的精确位置单路重试。
+              // 并发受限时丢弃预读，少开一路，从已交付的精确位置重试。
               generation++;
-              next = null;
+              ahead.clear();
               scheduled = sent;
-              _parallel = false;
+              _throttle();
               _retries++;
             }
           }

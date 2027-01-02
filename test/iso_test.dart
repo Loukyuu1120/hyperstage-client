@@ -292,7 +292,7 @@ void main() {
   });
 
   for (final reject in [false, true]) {
-    test('大原盘预读：${reject ? "并发被拒时单路补齐" : "后段先到仍按顺序输出"}', () async {
+    test('大原盘预读：${reject ? "并发被拒时少开一路补齐" : "后段先到仍按顺序输出"}', () async {
       const length = 18 * 1024 * 1024;
       const base = 620 * sector;
       final data = Uint8List(base + length)..setAll(0, fixture());
@@ -346,7 +346,8 @@ void main() {
       }
       expect(at, data.length);
       expect(overlap.isCompleted, isTrue);
-      expect(stream.diagnostics, contains(reject ? '单路兼容' : '双路预读'));
+      // 默认三路并行；有一路被拒后少开一路
+      expect(stream.diagnostics, contains(reject ? '双路预读' : '3路预读'));
       final before = requests;
       final seek = await client.getUrl(uri);
       const skip = 9 * 1024 * 1024 + 37;
