@@ -269,9 +269,12 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
     _opening = false;
   }
 
+  /// 放映台没装转码模块时，转换这条路走不通，重试就回到 App 直读
+  bool _relayMissing = false;
+
   void _retryDisc() {
     final src = _source;
-    if (src != null) _open(src, _position, relay: true, keepHevc: _keepHevc);
+    if (src != null) _open(src, _position, relay: !_relayMissing, keepHevc: _keepHevc);
   }
 
   @override
@@ -371,6 +374,7 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
   Future<void> _load(String id, int startTicks) async {
     final request = ++_request;
     _reconnects = 0;
+    _relayMissing = false;
     final stopped = _started ? _reportStopped() : null;
     _opening = true;
     if (_player.state.playing) _player.pause();
@@ -590,9 +594,14 @@ class _PlayerPageState extends ConsumerState<PlayerPage> {
         await _open(src, start, relay: true);
         return;
       }
+      final message = e is ApiError ? e.message : '打开视频失败，请检查片源或重试';
+      _relayMissing = src.isIso && message.contains('转码模块');
       setState(() {
         _notice = null;
-        _error = e is ApiError ? e.message : '打开视频失败，请检查片源或重试';
+        _error = _relayMissing
+            ? '原盘直读这次没成功，App 改让放映台转换，但放映台上还没装转码模块。点「重试原盘播放」会再用 App 直读一次；'
+                  '也可以在放映台网页「放映台 → 播放优化」里装好转码模块，当作直读失败时的备用。'
+            : message;
       });
       return;
     }

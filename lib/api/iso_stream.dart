@@ -12,7 +12,7 @@ class IsoStream implements DiscReader {
   IsoStream(this.entry);
   final Uri entry;
   final _http = HttpClient()
-    ..maxConnectionsPerHost = 4
+    ..maxConnectionsPerHost = 3
     ..autoUncompress = false
     ..userAgent = userAgent
     ..connectionTimeout = const Duration(seconds: 10);
@@ -25,9 +25,9 @@ class IsoStream implements DiscReader {
   static const _window = 8 * 1024 * 1024;
   static const _batch = 256 * 1024;
 
-  /// 同时向 115 要几段数据。单条连接的速度常常不够 4K 原盘的码率，三路并行把总吞吐抬上去；
-  /// 网盘拒绝并发（429/503 或预读段出错）时逐级降到两路、一路。
-  int _depth = 3;
+  /// 同时向 115 要几段数据。试过三路，115 会拒掉第三条连接，直读失败后退回放映台转换，
+  /// 所以保持两路；网盘拒绝并发（429/503 或预读段出错）时降到一路。
+  int _depth = 2;
   void _throttle() => _depth = max(1, _depth - 1);
   int _readAhead = 0;
   int _requests = 0;
